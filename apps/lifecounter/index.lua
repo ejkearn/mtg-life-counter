@@ -3,8 +3,8 @@
 -- Every player has an area of the screen and a side it faces ('bottom', 'top', 'left' or
 -- 'right'). Inside an area everything is laid out upright, as the player sitting at that side
 -- sees it, and turned onto the screen when drawn; taps are turned back the same way before they
--- are tested. Life totals and button labels are drawn from filled rectangles (seven-segment
--- style) because the host cannot rotate font text. Landscape uses the host's own screen rotation
+-- are tested. Life totals and button labels are drawn from filled rectangles (a 5x7 pixel font
+-- whose digits look different upside down) because the host cannot rotate font text. Landscape uses the host's own screen rotation
 -- (ctx.screen:set_orientation), which turns everything including taps.
 
 local W, H = 480, 800
@@ -204,56 +204,67 @@ local function frame(gg, r, a, lw)
   gg:rect(x, y, w, h, { line_width = lw or 3 })
 end
 
--- seven-segment characters: a top, b upper right, c lower right, d bottom, e lower left,
--- f upper left, g middle; '+' is drawn as a cross
-local SEGMENTS = {
-  ['0'] = 'abcdef', ['1'] = 'bc', ['2'] = 'abged', ['3'] = 'abgcd', ['4'] = 'fgbc',
-  ['5'] = 'afgcd', ['6'] = 'afgedc', ['7'] = 'abc', ['8'] = 'abcdefg', ['9'] = 'abcdfg',
-  ['-'] = 'g',
+-- a 5x7 pixel font: its digits look different upside down, so a glance shows which way a
+-- total faces ('0' is slashed so it differs from 'O'-like shapes)
+local PIXEL = {
+  ['0'] = { '.###.', '#...#', '#..##', '#.#.#', '##..#', '#...#', '.###.' },
+  ['1'] = { '..#..', '.##..', '..#..', '..#..', '..#..', '..#..', '.###.' },
+  ['2'] = { '.###.', '#...#', '....#', '...#.', '..#..', '.#...', '#####' },
+  ['3'] = { '#####', '...#.', '..#..', '...#.', '....#', '#...#', '.###.' },
+  ['4'] = { '...#.', '..##.', '.#.#.', '#..#.', '#####', '...#.', '...#.' },
+  ['5'] = { '#####', '#....', '####.', '....#', '....#', '#...#', '.###.' },
+  ['6'] = { '..##.', '.#...', '#....', '####.', '#...#', '#...#', '.###.' },
+  ['7'] = { '#####', '....#', '...#.', '..#..', '.#...', '.#...', '.#...' },
+  ['8'] = { '.###.', '#...#', '#...#', '.###.', '#...#', '#...#', '.###.' },
+  ['9'] = { '.###.', '#...#', '#...#', '.####', '....#', '...#.', '.##..' },
+  ['-'] = { '.....', '.....', '.....', '#####', '.....', '.....', '.....' },
+  ['+'] = { '.....', '..#..', '..#..', '#####', '..#..', '..#..', '.....' },
 }
 
-local function segment_rect(s, x, y, w, h, t)
-  local half = h // 2
-  if s == 'a' then return x, y, w, t
-  elseif s == 'b' then return x + w - t, y, t, half + t // 2
-  elseif s == 'c' then return x + w - t, y + half - t // 2, t, h - half + t // 2
-  elseif s == 'd' then return x, y + h - t, w, t
-  elseif s == 'e' then return x, y + half - t // 2, t, h - half + t // 2
-  elseif s == 'f' then return x, y, t, half + t // 2
-  elseif s == 'g' then return x, y + half - t // 2, w, t
+-- each glyph row as runs of pixels {first column, length}: one rectangle per run
+local RUNS = {}
+for ch, rows in pairs(PIXEL) do
+  local glyph = {}
+  for r, row in ipairs(rows) do
+    local runs, c = {}, 1
+    while c <= #row do
+      if row:sub(c, c) == '#' then
+        local c0 = c
+        while c <= #row and row:sub(c, c) == '#' do c = c + 1 end
+        runs[#runs + 1] = { c0 - 1, c - c0 }
+      else
+        c = c + 1
+      end
+    end
+    glyph[r] = runs
   end
+  RUNS[ch] = glyph
 end
 
-local function draw_char(gg, a, ch, x, y, w, h, t)
-  if ch == '+' then
-    block(gg, a, x, y + h // 2 - t // 2, w, t)
-    block(gg, a, x + (w - t) // 2, y + h // 2 - w // 2, t, w)
-    return
-  end
-  local segs = SEGMENTS[ch]
-  if not segs then return end
-  for s in segs:gmatch('.') do
-    block(gg, a, segment_rect(s, x, y, w, h, t))
-  end
-end
-
--- a string of drawn characters, `h` tall, centred in the box: width = h/2, gap = h*0.15,
--- stroke = h/9
-local function draw_string(gg, a, s, box, h)
-  local w, gap, t = h // 2, h * 15 // 100, math.max(6, h // 9)
-  local total = #s * w + (#s - 1) * gap
-  local x = box.x + (box.w - total) // 2
-  local y = box.y + (box.h - h) // 2
+-- a string in the pixel font, `px` pixels per font pixel, centred in the box
+-- (characters are 5 wide with a 1-pixel gap, 7 tall)
+local function draw_string(gg, a, s, box, px)
+  local total = (#s * 6 - 1) * px
+  local x0 = box.x + (box.w - total) // 2
+  local y0 = box.y + (box.h - 7 * px) // 2
   for i = 1, #s do
-    draw_char(gg, a, s:sub(i, i), x + (i - 1) * (w + gap), y, w, h, t)
+    local glyph = RUNS[s:sub(i, i)]
+    if glyph then
+      local cx = x0 + (i - 1) * 6 * px
+      for r, runs in ipairs(glyph) do
+        for _k, run in ipairs(runs) do
+          block(gg, a, cx + run[1] * px, y0 + (r - 1) * px, run[2] * px, px)
+        end
+      end
+    end
   end
 end
 
-local MAX_DIGIT_H = 180
+local MAX_PX = 26
 
--- the largest digit height (up to MAX_DIGIT_H) at which `n` characters fit in the box
-local function digit_height(n, box)
-  return math.min(MAX_DIGIT_H, box.h - 20, (box.w - 10) * 20 // (n * 10 + (n - 1) * 3))
+-- the largest pixel size (up to MAX_PX) at which `n` characters fit in the box
+local function pixel_size(n, box)
+  return math.max(1, math.min(MAX_PX, (box.h - 20) // 7, (box.w - 10) // (n * 6 - 1)))
 end
 
 -- a plus or minus sign centred in a button
@@ -264,19 +275,19 @@ local function draw_sign(gg, a, r, plus)
   if plus then block(gg, a, cx - t // 2, cy - len // 2, t, len) end
 end
 
-local LABEL5_H = 56
+local LABEL5_PX = 9
 
 local function draw_player(gg, a, p)
   local r = a.r
   for _k, name in ipairs({ 'minus5', 'minus1', 'plus1', 'plus5' }) do frame(gg, r[name], a) end
   draw_sign(gg, a, r.minus1, false)
   draw_sign(gg, a, r.plus1, true)
-  -- the +5 / -5 labels: as tall as LABEL5_H, smaller when the button is small
-  local lh = math.min(LABEL5_H, (r.plus5.w - 20) * 20 // 23, r.plus5.h - 16)
-  draw_string(gg, a, '-5', r.minus5, lh)
-  draw_string(gg, a, '+5', r.plus5, lh)
+  -- the +5 / -5 labels: LABEL5_PX per pixel, smaller when the button is small
+  local lpx = math.max(1, math.min(LABEL5_PX, (r.plus5.w - 16) // 11, (r.plus5.h - 16) // 7))
+  draw_string(gg, a, '-5', r.minus5, lpx)
+  draw_string(gg, a, '+5', r.plus5, lpx)
   local s = tostring(life[p])
-  draw_string(gg, a, s, r.num, digit_height(#s, r.num))
+  draw_string(gg, a, s, r.num, pixel_size(#s, r.num))
 end
 
 local function font(name)

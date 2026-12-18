@@ -100,7 +100,12 @@ The life totals for **both** players are drawn from filled rectangles rather tha
 - [x] One model for every layout: each player has a screen area and a side it faces; drawing and taps turn through the same function
 - [x] Offline tests: all 8 layouts (each button, facing direction, drawing), options, saving, old save files
 - [x] Tested on the device: icon, 4-player in both orientations and facings, button sizes, starting life
-- [ ] Re-check 2-player mode on the device after the layout rework (the offline tests pass)
+- [x] Re-checked 2-player mode on the device after the layout rework
+
+## v4: Readable orientation
+- [x] Seven-segment digits look the same upside down (2, 5, 8, 0), so a turned total was hard to spot. Compared three fixes (`tools/mockup_orientation.py`); chose **B: a 5x7 pixel font** whose digits look different upside down
+- [x] Totals and ±5 labels use the pixel font in every layout; each glyph row is drawn as runs (≤245 draw commands on the busiest screen)
+- [x] Tested on the device: turned totals are obvious at a glance, totals readable in every layout
 
 ## Later ideas
 - Long-press for bigger changes
