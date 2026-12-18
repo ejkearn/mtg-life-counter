@@ -79,7 +79,7 @@ The life totals for **both** players are drawn from filled rectangles rather tha
 - [x] Offline Lua test (lupa): simulate taps → check life values, reset, the 180° digit layout and hit-testing
 - [x] Run the Lua 5.5 lint (`python touch-licorice-apps/tools/lualint55.py`) before each build
 - [x] Test on the device: every button, reset, leaving and re-entering the app
-- [ ] Optional: a 96×96 black-on-white `icon.png`
+- [x] A 96×96 black-on-white `icon.png` (done in v3)
 
 **v1 status (2026-12-18):** works on the device (firmware 26121707). Both halves read correctly, taps update in under a second, Reset confirms, side keys work, totals survive leaving the app, and ghosting isn't noticeable.
 
