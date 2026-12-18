@@ -107,8 +107,20 @@ The life totals for **both** players are drawn from filled rectangles rather tha
 - [x] Totals and ±5 labels use the pixel font in every layout; each glyph row is drawn as runs (≤245 draw commands on the busiest screen)
 - [x] Tested on the device: turned totals are obvious at a glance, totals readable in every layout
 
+## v5: History
+- [x] **History** button in the middle strip (now Reset / History / Options; the strip is 56 px instead of 80, buttons 40 px tall)
+- [x] History page: each player's changes in their own area, facing them, in tiny pixel text (2 px): oldest at the top (the starting total, a rule, then "change | total" lines down to the newest); a long list leaves off its oldest lines so the newest stay in view. Fits ~15 lines per player in 2-player mode and ~9 in 4-player mode (`tools/mockup_history.py`)
+- [x] Taps on the same player combine while they come within **1 s** of each other; a change to another player or any other tap closes the entry; an entry that nets to zero disappears
+- [x] Reset clears the history; up to 30 entries per player are kept and saved
+- [x] Draw budget: glyphs are drawn as merged rectangles (≈5 per digit); the history stops before its share of the limit (≤819 commands on the heaviest screen)
+- [x] Tested on the device: combining taps, the 1 s window, tiny text readability, history in 4-player and landscape, Reset, saving
+- [x] Changing the number of players (2 ⇄ 4) starts a new game: every total back to the starting life, history cleared
+- [x] Tested on the device: history reads top to bottom (oldest first), and changing players resets
+
 ## Later ideas
+- **Dark mode** (to be designed). Device limits from the reference notes: the host draws font text black even when asked for white, and large black areas ghost on e-ink. So white would have to come from a stretched 1x1 white JPEG (`ctx.image:decode` + `g:image`), and the strip's labels (Reset / History / Options) would need the pixel font too. Try ghosting on the device early.
+- **Storm counter**: a count of spells cast this turn, shared by the table (to be designed)
+- **Mana counter**: a player's floating mana, probably per colour (W U B R G C) (to be designed)
 - Long-press for bigger changes
 - Poison counters, commander damage
-- A history log of life changes
 - Dice roll / coin flip

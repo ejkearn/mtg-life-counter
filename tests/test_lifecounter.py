@@ -41,13 +41,14 @@ g = {
   line = function(self, x1, y1, x2, y2) cmds[#cmds + 1] = { 'line', x1, y1, x2, y2 } end,
   text = function(self, x, y, s) cmds[#cmds + 1] = { 'text', x, y, s } end,
 }
-function tap(x, y) return on_input(ctx, { type = 'pointer', phase = 'up', gesture = 'tap', x = x, y = y }) end
+function tap(x, y, t) return on_input(ctx, { type = 'pointer', phase = 'up', gesture = 'tap', x = x, y = y, time_ms = t }) end
 function key(k, phase, t) return on_input(ctx, { type = 'key', key = k, phase = phase, time_ms = t }) end
 '''
 
 CHOICES = {'players': [2, 4], 'start': [20, 25, 30, 40], 'face': ['them', 'me'],
            'screen': ['portrait', 'landscape']}
 BUTTONS = (('plus1', 1), ('plus5', 5), ('minus1', -1), ('minus5', -5))
+HISTORY_SHOTS = {}
 
 
 def fresh(saved=None):
@@ -102,6 +103,24 @@ def choose(lua, key, value):
     G.tap(*centre(rows[1][i].rects[CHOICES[key].index(value) + 1]))
     G.tap(*centre(lua.eval('{__TEST.api.options_layout()}')[2]))   # Done moves when the screen turns
     assert page(lua) == 'counter'
+
+
+def hist(lua, p):
+    h, b = lua.eval('{__TEST.api.hist(%d)}' % p).values()
+    return h, b
+
+
+def fill_history(lua, n_players):
+    """30 entries per player with 3-digit totals: the heaviest history screen."""
+    G = lua.globals()
+    G.dialog_answer = True
+    G.tap(*strip(lua, 'reset'))
+    t = 100000
+    for k in range(30):
+        for p in range(1, n_players + 1):
+            for _ in range(3):
+                G.tap(*point(lua, p, 'plus5'), t); t += 100      # +15 per entry
+            t += 5000
 
 
 def draw(lua):
@@ -164,6 +183,22 @@ def check_layout(lua, tag):
         check(all(c[1] >= 0 and c[2] >= 0 and c[1] + c[3] <= w and c[2] + c[4] <= h for c in rects),
               '%s: everything on screen for %s' % (tag, vals))
         check(len(cmds) < 500, '%s: draw commands well under the ~1000 limit (%d)' % (tag, len(cmds)))
+    # the history page, as full as it gets
+    fill_history(lua, n)
+    G.tap(*strip(lua, 'history')); check(page(lua) == 'history', '%s: History opens the history page' % tag)
+    before = life(lua)
+    for p in range(1, n + 1):
+        G.tap(*point(lua, p, 'plus1'))
+    check(life(lua) == before, '%s: buttons do nothing on the history page' % tag)
+    cmds = draw(lua)
+    check(not any(c[0] == 'text' and 'ERR' in str(c[3]) for c in cmds), '%s: history draws without errors' % tag)
+    rects = [c for c in cmds if c[0] == 'rect']
+    check(all(c[1] >= 0 and c[2] >= 0 and c[1] + c[3] <= w and c[2] + c[4] <= h for c in rects),
+          '%s: history on screen' % tag)
+    check(len(cmds) < 1000, '%s: full history within the ~1000 draw limit (%d)' % (tag, len(cmds)))
+    HISTORY_SHOTS[tag] = cmds
+    G.tap(*strip(lua, 'history')); check(page(lua) == 'counter', '%s: History again closes it' % tag)
+    G.tap(*strip(lua, 'reset'))
     setlife(lua, *[start] * 4)
 
 
@@ -184,6 +219,7 @@ def main():
         if outdir:
             setlife(lua, 20, 20, 20, 20)
             render(draw(lua), screen(lua), os.path.join(outdir, '%dp-%s-%s.png' % (players, face, scr)))
+            render(HISTORY_SHOTS[tag], screen(lua), os.path.join(outdir, 'hist-%dp-%s-%s.png' % (players, face, scr)))
 
     # who faces where
     choose(lua, 'screen', 'portrait'); choose(lua, 'face', 'them')
@@ -256,6 +292,55 @@ def main():
     lua3 = fresh(old)
     check(life(lua3, 2) == (3, 19) and opt(lua3, 'players') == 2 and opt(lua3, 'face') == 'me' and opt(lua3, 'start') == 40,
           'a save file from the 2-player version still loads')
+
+    # changing the number of players starts a new game
+    choose(lua, 'players', 2); choose(lua, 'start', 25)
+    G.tap(*point(lua, 1, 'minus5'), 1); G.tap(*point(lua, 2, 'plus1'), 5000)
+    choose(lua, 'players', 4)
+    check(life(lua) == (25,) * 4 and hist(lua, 1) == ('', 25) and hist(lua, 2) == ('', 25),
+          'switching to 4 players resets every total and clears the history')
+    G.tap(*point(lua, 3, 'minus1'), 1)
+    choose(lua, 'players', 4)
+    check(life(lua)[2] == 24, 'choosing the player count already set changes nothing')
+    choose(lua, 'players', 2)
+    check(life(lua) == (25,) * 4 and hist(lua, 3) == ('', 25), 'switching back to 2 players resets too')
+
+    # history
+    choose(lua, 'players', 2); choose(lua, 'start', 20)
+    G.dialog_answer = True; G.tap(*strip(lua, 'reset'))
+    check(hist(lua, 1) == ('', 20), 'Reset clears the history; the list starts at the starting life')
+    for t in (1000, 1500, 2400):
+        G.tap(*point(lua, 1, 'plus1'), t)
+    check(hist(lua, 1) == ('3:23', 20), 'three quick +1 taps make one +3 entry')
+    G.tap(*point(lua, 1, 'plus1'), 3500)
+    check(hist(lua, 1)[0] == '3:23,1:24', 'a tap more than 1 s after the last one starts a new entry')
+    G.tap(*point(lua, 1, 'minus5'), 3900); G.tap(*point(lua, 1, 'minus1'), 4500)
+    check(hist(lua, 1)[0] == '3:23,-5:18', 'mixed taps net out (+1 -5 -1 = -5)')
+    G.tap(*point(lua, 1, 'plus5'), 5000)
+    check(hist(lua, 1)[0] == '3:23', 'an entry that nets to zero disappears')
+    G.tap(*point(lua, 1, 'minus1'), 9000); G.tap(*point(lua, 2, 'minus1'), 9100); G.tap(*point(lua, 1, 'minus1'), 9200)
+    check(hist(lua, 1)[0] == '3:23,-1:22,-1:21' and hist(lua, 2)[0] == '-1:19',
+          "a tap on another player's total closes the entry")
+    G.tap(*point(lua, 1, 'minus1'), 9300); G.tap(*point(lua, 1, 'num'), 9400); G.tap(*point(lua, 1, 'minus1'), 9500)
+    check(hist(lua, 1)[0] == '3:23,-1:22,-2:20,-1:19', 'any other tap closes the entry too')
+    G.key('up', 'down', 20000); G.key('up', 'up', 20050); G.key('up', 'down', 20300); G.key('up', 'down', 20600)
+    check(hist(lua, 1)[0].endswith(',3:22'), 'side key presses combine like taps')
+    G.tap(*point(lua, 1, 'plus1'))                      # no time on the event and no clock: its own entry
+    G.tap(*point(lua, 1, 'plus1'))
+    check(hist(lua, 1)[0].endswith(',3:22,1:23,1:24'), 'without a clock, every tap is its own entry')
+    lua4 = fresh(G.storage['life.txt'])
+    check(hist(lua4, 1) == hist(lua, 1) and hist(lua4, 2) == hist(lua, 2), 'history is restored on load')
+    G.tap(*strip(lua, 'history')); G.key('back', 'down', 30000); G.key('back', 'up', 30100)
+    check(page(lua) == 'counter', 'back closes the history page')
+    G.tap(*strip(lua, 'reset'))
+    for k in range(35):
+        G.tap(*point(lua, 1, 'minus1'), 100000 + k * 5000)
+    h, b = hist(lua, 1)
+    check(len(h.split(',')) == 30 and b == 15 and h.endswith('-1:-15'), 'history keeps the latest 30 entries; the base moves up')
+    G.tap(*strip(lua, 'reset')); G.tap(*point(lua, 2, 'plus1'), 1); G.tap(*point(lua, 2, 'minus1'), 2)
+    choose(lua, 'start', 40)
+    check(life(lua)[:2] == (40, 40) and hist(lua, 2) == ('', 40), 'a starting life applied at once clears the history')
+    choose(lua, 'start', 30)
 
     # no dialog on the host: tap twice
     choose(lua, 'screen', 'portrait')

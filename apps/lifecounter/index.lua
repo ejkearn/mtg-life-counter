@@ -14,7 +14,16 @@ local MAX_PLAYERS = 4
 local opts = { players = 2, start = 20, face = 'them', screen = 'portrait' }
 local life = {}
 for p = 1, MAX_PLAYERS do life[p] = opts.start end
-local page = 'counter'          -- 'counter' or 'options'
+local page = 'counter'          -- 'counter', 'history' or 'options'
+
+-- history: per player the changes {d, total}, oldest first, and the total before the first
+-- one (`base`). Taps on one player that come within MERGE_MS of each other make one entry, until
+-- another player's total is changed or something else is tapped.
+local HIST_MAX = 30
+local MERGE_MS = 1000
+local hist, base = {}, {}
+for p = 1, MAX_PLAYERS do hist[p], base[p] = {}, opts.start end
+local open = nil                -- the entry still taking taps: { p = player, t = time of last tap }
 local ERR = nil
 local reset_armed = false       -- fallback "tap again to confirm" when there is no dialog
 
@@ -121,9 +130,12 @@ local function layout()
     -- into a top and a bottom player, who sit at the top and bottom long edges
     local sw = 120
     local hw = (W - sw) // 2
+    local bh, gap = 60, 14
+    local y0 = (H - 3 * bh - 2 * gap) // 2
     L.strip = { x = hw, y = 0, w = sw, h = H }
-    L.reset = { x = hw + 5, y = H // 2 - 90, w = sw - 10, h = 80 }
-    L.options = { x = hw + 5, y = H // 2 + 10, w = sw - 10, h = 80 }
+    L.reset = { x = hw + 5, y = y0, w = sw - 10, h = bh }
+    L.history = { x = hw + 5, y = y0 + bh + gap, w = sw - 10, h = bh }
+    L.options = { x = hw + 5, y = y0 + 2 * (bh + gap), w = sw - 10, h = bh }
     L.lines = { { hw, 0, hw, H }, { hw + sw, 0, hw + sw, H } }
     if four then
       local h2 = H // 2
@@ -140,12 +152,16 @@ local function layout()
   else
     -- portrait: players above and below a centre strip; in 4-player each half is split into
     -- a left and a right player, who sit at the left and right long edges
-    local sh = 80
+    local sh = 56
     local hh = (H - sh) // 2
+    local bw, bh = 120, 40
+    local gap = (W - 3 * bw) // 4
+    local by = hh + (sh - bh) // 2
     L.strip = { x = 0, y = hh, w = W, h = sh }
-    L.reset = { x = 30, y = hh + M, w = 190, h = sh - 2 * M }
-    L.options = { x = W - 220, y = hh + M, w = 190, h = sh - 2 * M }
-    L.lines = { { 0, hh + 5, W, hh + 5 }, { 0, hh + sh - 5, W, hh + sh - 5 } }
+    L.reset = { x = gap, y = by, w = bw, h = bh }
+    L.history = { x = 2 * gap + bw, y = by, w = bw, h = bh }
+    L.options = { x = 3 * gap + 2 * bw, y = by, w = bw, h = bh }
+    L.lines = { { 0, hh + 3, W, hh + 3 }, { 0, hh + sh - 3, W, hh + sh - 3 } }
     if four then
       local w2 = W // 2
       L.areas[1] = area(0, H - hh, w2, hh, same and 'bottom' or 'left')
@@ -221,43 +237,53 @@ local PIXEL = {
   ['+'] = { '.....', '..#..', '..#..', '#####', '..#..', '..#..', '.....' },
 }
 
--- each glyph row as runs of pixels {first column, length}: one rectangle per run
-local RUNS = {}
+-- each glyph as a few rectangles {column, row, width, height} that cover its pixels: a run of
+-- pixels in a row, grown down while the rows below have the same run. Fewer draw commands.
+local RECTS = {}
 for ch, rows in pairs(PIXEL) do
-  local glyph = {}
-  for r, row in ipairs(rows) do
-    local runs, c = {}, 1
-    while c <= #row do
-      if row:sub(c, c) == '#' then
-        local c0 = c
-        while c <= #row and row:sub(c, c) == '#' do c = c + 1 end
-        runs[#runs + 1] = { c0 - 1, c - c0 }
-      else
-        c = c + 1
+  local on = function(r, c) return rows[r] and rows[r]:sub(c, c) == '#' end
+  local covered, rects = {}, {}
+  for r = 1, 7 do
+    for c = 1, 5 do
+      if on(r, c) and not covered[r * 8 + c] then
+        local c2 = c
+        while c2 < 5 and on(r, c2 + 1) do c2 = c2 + 1 end
+        local r2, grow = r, true
+        while grow and r2 < 7 do
+          for cc = c, c2 do
+            if not on(r2 + 1, cc) then grow = false end
+          end
+          if grow then r2 = r2 + 1 end
+        end
+        for rr = r, r2 do
+          for cc = c, c2 do covered[rr * 8 + cc] = true end
+        end
+        rects[#rects + 1] = { c - 1, r - 1, c2 - c + 1, r2 - r + 1 }
       end
     end
-    glyph[r] = runs
   end
-  RUNS[ch] = glyph
+  RECTS[ch] = rects
 end
 
--- a string in the pixel font, `px` pixels per font pixel, centred in the box
--- (characters are 5 wide with a 1-pixel gap, 7 tall)
-local function draw_string(gg, a, s, box, px)
-  local total = (#s * 6 - 1) * px
-  local x0 = box.x + (box.w - total) // 2
-  local y0 = box.y + (box.h - 7 * px) // 2
+local function string_width(s, px) return (#s * 6 - 1) * px end
+
+-- a string in the pixel font, `px` pixels per font pixel, with its top left at (x, y)
+-- (characters are 5 wide with a 1-pixel gap, 7 tall); returns the number of rectangles drawn
+local function draw_text_at(gg, a, s, x, y, px)
+  local n = 0
   for i = 1, #s do
-    local glyph = RUNS[s:sub(i, i)]
-    if glyph then
-      local cx = x0 + (i - 1) * 6 * px
-      for r, runs in ipairs(glyph) do
-        for _k, run in ipairs(runs) do
-          block(gg, a, cx + run[1] * px, y0 + (r - 1) * px, run[2] * px, px)
-        end
-      end
+    local cx = x + (i - 1) * 6 * px
+    for _k, q in ipairs(RECTS[s:sub(i, i)] or {}) do
+      block(gg, a, cx + q[1] * px, y + q[2] * px, q[3] * px, q[4] * px)
+      n = n + 1
     end
   end
+  return n
+end
+
+-- a string in the pixel font, centred in the box
+local function draw_string(gg, a, s, box, px)
+  return draw_text_at(gg, a, s, box.x + (box.w - string_width(s, px)) // 2, box.y + (box.h - 7 * px) // 2, px)
 end
 
 local MAX_PX = 26
@@ -290,6 +316,56 @@ local function draw_player(gg, a, p)
   draw_string(gg, a, s, r.num, pixel_size(#s, r.num))
 end
 
+-- one player's history in their area, facing them, in tiny text, oldest at the top: the total
+-- the list starts from, a rule, then "change | total" lines down to the newest. When the list is
+-- longer than the area, or than the area's share of the ~1000 draw commands a screen allows, the
+-- oldest lines are left off so the newest stay in view.
+local HIST_PX = 2
+local DRAW_BUDGET = 720
+
+local function text_cost(s)
+  local n = 0
+  for i = 1, #s do n = n + #(RECTS[s:sub(i, i)] or {}) end
+  return n
+end
+
+local function draw_history(gg, a, p, budget)
+  local lw, lh = local_size(a)
+  local px = HIST_PX
+  local line = 9 * px + 4
+  local colw = string_width('-000', px)
+  local mid = 24                                   -- the space for the divider between the columns
+  local x0 = (lw - (2 * colw + mid)) // 2
+  local xdiv = x0 + colw + mid // 2 - 1
+  local h = hist[p]
+  local top = M + 6
+  local rows = (lh - M - top + 4) // line          -- lines that fit in the area
+  -- the newest entries that fit the space and the budget, counting back from the end
+  local first, used = #h + 1, 0
+  while first > 1 and #h - first + 1 < rows do
+    local cost = text_cost(string.format('%+d', h[first - 1][1])) + text_cost(tostring(h[first - 1][2]))
+    if used + cost > budget then break end
+    used = used + cost
+    first = first - 1
+  end
+  local y = top
+  -- the starting total and the rule, when every entry is shown and there is a line to spare
+  if first == 1 and #h < rows then
+    draw_text_at(gg, a, tostring(base[p]), x0 + colw + mid, y, px)
+    y = y + line
+    block(gg, a, x0, y - 4, 2 * colw + mid, 2)
+    y = y + 2
+  end
+  local y_list = y
+  for i = first, #h do
+    local ch, tot = string.format('%+d', h[i][1]), tostring(h[i][2])
+    draw_text_at(gg, a, ch, x0 + colw - string_width(ch, px), y, px)
+    draw_text_at(gg, a, tot, x0 + colw + mid, y, px)
+    y = y + line
+  end
+  if first <= #h then block(gg, a, xdiv, y_list, 2, y - y_list - 4) end   -- the divider
+end
+
 local function font(name)
   local ok, f = pcall(function() return ctx.fonts[name] end)
   return ok and f or nil
@@ -309,6 +385,12 @@ local function save()
   pcall(function()
     local t = {}
     for p = 1, MAX_PLAYERS do t[#t + 1] = 'p' .. p .. '=' .. life[p] end
+    for p = 1, MAX_PLAYERS do
+      local e = {}
+      for i, h in ipairs(hist[p]) do e[i] = h[1] .. ':' .. h[2] end
+      t[#t + 1] = 'b' .. p .. '=' .. base[p]
+      t[#t + 1] = 'h' .. p .. '=' .. table.concat(e, ',')
+    end
     for _k, row in ipairs(OPTION_ROWS) do t[#t + 1] = row.key .. '=' .. tostring(opts[row.key]) end
     ctx.storage:write(SAVE_FILE, table.concat(t, '\n') .. '\n')
   end)
@@ -327,16 +409,53 @@ local function load()
       if v and tostring(choice[1]) == v then opts[row.key] = choice[1] end
     end
   end
+  for p = 1, MAX_PLAYERS do
+    local b = s:match('\nb' .. p .. '=(%-?%d+)') or s:match('^b' .. p .. '=(%-?%d+)')
+    base[p] = tonumber(b) or opts.start
+    hist[p] = {}
+    local line = s:match('\nh' .. p .. '=([^\n]*)') or ''
+    for d, tot in line:gmatch('(%-?%d+):(%-?%d+)') do
+      hist[p][#hist[p] + 1] = { tonumber(d), tonumber(tot) }
+    end
+  end
 end
 
-local function change(p, d)
+local function now_ms(t)
+  if t then return t end
+  local ok, v = pcall(function() return ctx.clock:millis() end)
+  return ok and tonumber(v) or nil
+end
+
+-- change a total and record it: added to the open entry while the same player's taps keep
+-- coming within MERGE_MS, otherwise a new entry; an entry that nets to zero is dropped
+local function change(p, d, t)
+  t = now_ms(t)
   life[p] = life[p] + d
   reset_armed = false
+  local h = hist[p]
+  if open and open.p == p and t and open.t and t - open.t >= 0 and t - open.t <= MERGE_MS and #h > 0 then
+    h[#h][1] = h[#h][1] + d
+    h[#h][2] = life[p]
+    if h[#h][1] == 0 then table.remove(h) end
+  else
+    h[#h + 1] = { d, life[p] }
+    while #h > HIST_MAX do
+      base[p] = h[1][2]
+      table.remove(h, 1)
+    end
+  end
+  open = { p = p, t = t }
   save()
+end
+
+local function clear_history()
+  for p = 1, MAX_PLAYERS do hist[p], base[p] = {}, life[p] end
+  open = nil
 end
 
 local function do_reset()
   for p = 1, MAX_PLAYERS do life[p] = opts.start end
+  clear_history()
   reset_armed = false
   save()
 end
@@ -367,7 +486,13 @@ local function set_option(key, value)
     end
     if untouched then
       for p = 1, MAX_PLAYERS do life[p] = value end
+      clear_history()
     end
+  end
+  if key == 'players' then
+    -- a different number of players is a new game: totals back to the starting life
+    for p = 1, MAX_PLAYERS do life[p] = opts.start end
+    clear_history()
   end
   if key == 'screen' then apply_orientation() end
   save()
@@ -381,20 +506,28 @@ end
 
 local STEPS = { minus5 = -5, minus1 = -1, plus1 = 1, plus5 = 5 }
 
-local function tap_counter(x, y)
+-- a tap on the counter or history page; `t` is the event time
+local function tap_counter(x, y, t)
   local L = layout()
-  if inside(L.reset, x, y) then ask_reset(); return end
-  if inside(L.options, x, y) then reset_armed = false; page = 'options'; return end
+  if inside(L.reset, x, y) then open = nil; ask_reset(); return end
+  if inside(L.history, x, y) then
+    open, reset_armed = nil, false
+    page = (page == 'history') and 'counter' or 'history'
+    return
+  end
+  if inside(L.options, x, y) then open, reset_armed = nil, false; page = 'options'; return end
   reset_armed = false
-  for p, a in ipairs(L.areas) do
-    if inside(a, x, y) then
-      local lx, ly = to_local(a, x, y)
-      for name, d in pairs(STEPS) do
-        if inside(a.r[name], lx, ly) then change(p, d); return end
+  if page == 'counter' then
+    for p, a in ipairs(L.areas) do
+      if inside(a, x, y) then
+        local lx, ly = to_local(a, x, y)
+        for name, d in pairs(STEPS) do
+          if inside(a.r[name], lx, ly) then change(p, d, t); return end
+        end
       end
-      return
     end
   end
+  open = nil                    -- any other tap closes the entry
 end
 
 local function tap_options(x, y)
@@ -422,15 +555,23 @@ end
 
 ------------------------------------------------------------------ host hooks
 
-local function draw_counter(gg)
+-- the counter, or with `history` each player's history in place of their buttons and total
+local function draw_counter(gg, history)
   local L = layout()
-  for p, a in ipairs(L.areas) do draw_player(gg, a, p) end
+  for p, a in ipairs(L.areas) do
+    if history then draw_history(gg, a, p, DRAW_BUDGET // #L.areas) else draw_player(gg, a, p) end
+  end
   for _k, l in ipairs(L.lines) do gg:line(l[1], l[2], l[3], l[4]) end
-  local fname = W > H and 'medium' or 'large'
   frame(gg, L.reset)
-  text_centred(gg, reset_armed and 'Sure?' or 'Reset', L.reset, fname)
+  text_centred(gg, reset_armed and 'Sure?' or 'Reset', L.reset, 'medium')
+  frame(gg, L.history)
+  if history then
+    local r = L.history
+    frame(gg, { x = r.x + 5, y = r.y + 5, w = r.w - 10, h = r.h - 10 }, nil, 2)
+  end
+  text_centred(gg, 'History', L.history, 'medium')
   frame(gg, L.options)
-  text_centred(gg, 'Options', L.options, fname)
+  text_centred(gg, 'Options', L.options, 'medium')
 end
 
 local function draw_options(gg)
@@ -455,7 +596,7 @@ function on_draw(c, gg)
   local ok, e = pcall(function()
     sync_screen()
     gg:clear(0)
-    if page == 'options' then draw_options(gg) else draw_counter(gg) end
+    if page == 'options' then draw_options(gg) else draw_counter(gg, page == 'history') end
     if ERR then gg:text(8, 8, 'ERR ' .. ERR:sub(1, 40), { font = font('small') }) end
   end)
   if not ok then pcall(function() gg:text(8, 8, 'draw ERR ' .. tostring(e):sub(1, 40)) end) end
@@ -469,17 +610,18 @@ function on_input(c, ev)
     sync_screen()
     if ev.type == 'pointer' and ev.phase == 'up' then
       if page == 'options' then tap_options(ev.x or 0, ev.y or 0)
-      else tap_counter(ev.x or 0, ev.y or 0) end
+      else tap_counter(ev.x or 0, ev.y or 0, tonumber(ev.time_ms)) end
     elseif ev.type == 'key' then
       if ev.key == 'back' then
-        -- Back acts on its release: it closes Options; on the counter the host offers to leave
+        -- Back acts on its release: it closes Options or History; on the counter the host offers
+        -- to leave
         if ev.phase ~= 'up' and ev.phase ~= nil then return end
-        if page == 'options' then page = 'counter' else handled = false end
+        if page ~= 'counter' then page = 'counter' else handled = false end
         return
       end
       if page ~= 'counter' or not key_accepted(ev) then return end
-      if ev.key == 'up' then change(1, 1)
-      elseif ev.key == 'down' then change(1, -1) end
+      if ev.key == 'up' then change(1, 1, tonumber(ev.time_ms))
+      elseif ev.key == 'down' then change(1, -1, tonumber(ev.time_ms)) end
     end
   end)
   if not ok then ERR = tostring(e) end
@@ -505,6 +647,11 @@ if rawget(_G, '__TEST') then
     end,
     opts = function() return opts end,
     page = function() return page end,
+    hist = function(p)
+      local t = {}
+      for i, h in ipairs(hist[p]) do t[i] = h[1] .. ':' .. h[2] end
+      return table.concat(t, ','), base[p]
+    end,
     layout = layout,
     options_layout = options_layout,
     option_index = function(key)
