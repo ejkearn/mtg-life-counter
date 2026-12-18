@@ -92,9 +92,18 @@ The life totals for **both** players are drawn from filled rectangles rather tha
 - [x] Offline tests cover all four layouts, the options page, and saving
 - [x] Tested on the device: all buttons in all four layouts, landscape taps, labels, options saved
 
+## v3: Icon, starting life, 4 players
+- [x] App icon: "XT" over "MTG" (`tools/make_icon.py` → `apps/lifecounter/icon.png`)
+- [x] Options: **Players** 2 / 4, **Starting life** 20 / 25 / 30 / 40, **Totals face** Each player / Same way, **Screen** Portrait / Landscape
+- [x] A new starting life applies at the next Reset, or at once while no total has changed
+- [x] 4 players: a 2×2 grid (layout A, `tools/mockup_4p.py`), two players at each long side; with "Same way" all four are upright
+- [x] One model for every layout: each player has a screen area and a side it faces; drawing and taps turn through the same function
+- [x] Offline tests: all 8 layouts (each button, facing direction, drawing), options, saving, old save files
+- [x] Tested on the device: icon, 4-player in both orientations and facings, button sizes, starting life
+- [ ] Re-check 2-player mode on the device after the layout rework (the offline tests pass)
+
 ## Later ideas
 - Long-press for bigger changes
-- Commander mode (starting life 40), more players
 - Poison counters, commander damage
 - A history log of life changes
 - Dice roll / coin flip

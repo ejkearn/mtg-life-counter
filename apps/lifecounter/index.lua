@@ -1,17 +1,19 @@
--- Life Counter: a two-player Magic: The Gathering life counter for the Xteink X4 Pro.
+-- Life Counter: a 2- or 4-player Magic: The Gathering life counter for the Xteink X4 Pro.
 --
--- Each player's half is described in upright coordinates. When the opponent's total faces them,
--- their half is "my" half turned 180 degrees around the screen's centre, so it reads correctly
--- from across the table. Life totals and button labels are drawn from filled rectangles
--- (seven-segment style) because the host cannot rotate font text. Landscape uses the host's own
--- screen rotation (ctx.screen:set_orientation), which turns everything including taps.
+-- Every player has an area of the screen and a side it faces ('bottom', 'top', 'left' or
+-- 'right'). Inside an area everything is laid out upright, as the player sitting at that side
+-- sees it, and turned onto the screen when drawn; taps are turned back the same way before they
+-- are tested. Life totals and button labels are drawn from filled rectangles (seven-segment
+-- style) because the host cannot rotate font text. Landscape uses the host's own screen rotation
+-- (ctx.screen:set_orientation), which turns everything including taps.
 
 local W, H = 480, 800
-local START = 20
 local SAVE_FILE = 'life.txt'
+local MAX_PLAYERS = 4
 
-local life = { START, START }   -- [1] = me, [2] = opponent
-local opts = { face = 'them', screen = 'portrait' }
+local opts = { players = 2, start = 20, face = 'them', screen = 'portrait' }
+local life = {}
+for p = 1, MAX_PLAYERS do life[p] = opts.start end
 local page = 'counter'          -- 'counter' or 'options'
 local ERR = nil
 local reset_armed = false       -- fallback "tap again to confirm" when there is no dialog
@@ -34,94 +36,172 @@ local function apply_orientation()
   sync_screen()
 end
 
+------------------------------------------------------------------ turning areas
+
+-- the upright size of an area: a player at the left or right side sees it turned
+local function local_size(a)
+  if a.facing == 'left' or a.facing == 'right' then return a.h, a.w end
+  return a.w, a.h
+end
+
+-- a rectangle in the area's upright coordinates -> screen coordinates
+local function to_screen(a, x, y, w, h)
+  local f = a.facing
+  if f == 'top' then return a.x + a.w - x - w, a.y + a.h - y - h, w, h
+  elseif f == 'left' then return a.x + a.w - y - h, a.y + x, h, w
+  elseif f == 'right' then return a.x + y, a.y + a.h - x - w, h, w
+  end
+  return a.x + x, a.y + y, w, h
+end
+
+-- a screen point -> the area's upright coordinates
+local function to_local(a, sx, sy)
+  local f = a.facing
+  if f == 'top' then return a.w - (sx - a.x), a.h - (sy - a.y)
+  elseif f == 'left' then return sy - a.y, a.x + a.w - sx
+  elseif f == 'right' then return a.y + a.h - sy, sx - a.x
+  end
+  return sx - a.x, sy - a.y
+end
+
 ------------------------------------------------------------------ layout
 
 local M = 10   -- margin
 
--- the buttons and number box of one player's half, upright for the player at its bottom edge
-local function half_layout(hx, hy, hw, hh)
+-- the buttons and number box of one player, in the area's upright coordinates (lw x lh)
+local function player_layout(lw, lh)
   local r = {}
-  if hw >= hh then
-    -- wide half (portrait screen): -5 over -1 on the left, +5 over +1 on the right
-    local cw, bh = 110, (hh - 3 * M) // 2
-    r.minus5 = { x = hx + M, y = hy + M, w = cw, h = bh }
-    r.minus1 = { x = hx + M, y = hy + 2 * M + bh, w = cw, h = bh }
-    r.plus5 = { x = hx + hw - M - cw, y = hy + M, w = cw, h = bh }
-    r.plus1 = { x = hx + hw - M - cw, y = hy + 2 * M + bh, w = cw, h = bh }
-    r.num = { x = hx + M + cw + 10, y = hy + M, w = hw - 2 * (M + cw + 10), h = hh - 2 * M }
-  else
-    -- tall half (landscape screen): the number on top, a row of -5 -1 +1 +5 below it
+  if lw >= lh then
+    -- wide: -5 over -1 on the left, +5 over +1 on the right, the number between
+    local cw, bh = math.min(110, lw // 4 - 10), (lh - 3 * M) // 2
+    r.minus5 = { x = M, y = M, w = cw, h = bh }
+    r.minus1 = { x = M, y = 2 * M + bh, w = cw, h = bh }
+    r.plus5 = { x = lw - M - cw, y = M, w = cw, h = bh }
+    r.plus1 = { x = lw - M - cw, y = 2 * M + bh, w = cw, h = bh }
+    r.num = { x = M + cw + 10, y = M, w = lw - 2 * (M + cw + 10), h = lh - 2 * M }
+  elseif lw >= 300 then
+    -- tall: the number on top, a row of -5 -1 +1 +5 below it
     local bh = 140
-    local bw = (hw - 5 * M) // 4
-    local by = hy + hh - M - bh
-    r.minus5 = { x = hx + M, y = by, w = bw, h = bh }
-    r.minus1 = { x = hx + 2 * M + bw, y = by, w = bw, h = bh }
-    r.plus1 = { x = hx + 3 * M + 2 * bw, y = by, w = bw, h = bh }
-    r.plus5 = { x = hx + 4 * M + 3 * bw, y = by, w = bw, h = bh }
-    r.num = { x = hx + M, y = hy + M, w = hw - 2 * M, h = hh - 3 * M - bh }
+    local bw = (lw - 5 * M) // 4
+    local by = lh - M - bh
+    r.minus5 = { x = M, y = by, w = bw, h = bh }
+    r.minus1 = { x = 2 * M + bw, y = by, w = bw, h = bh }
+    r.plus1 = { x = 3 * M + 2 * bw, y = by, w = bw, h = bh }
+    r.plus5 = { x = 4 * M + 3 * bw, y = by, w = bw, h = bh }
+    r.num = { x = M, y = M, w = lw - 2 * M, h = lh - 3 * M - bh }
+  else
+    -- narrow and tall: the number on top, -5 over -1 on the left and +5 over +1 on the right
+    local bh = 72
+    local bw = (lw - 3 * M) // 2
+    local y1 = lh - M - bh
+    local y5 = y1 - M - bh
+    r.minus5 = { x = M, y = y5, w = bw, h = bh }
+    r.minus1 = { x = M, y = y1, w = bw, h = bh }
+    r.plus5 = { x = 2 * M + bw, y = y5, w = bw, h = bh }
+    r.plus1 = { x = 2 * M + bw, y = y1, w = bw, h = bh }
+    r.num = { x = M, y = M, w = lw - 2 * M, h = y5 - 2 * M }
   end
   return r
 end
 
--- the whole counter page for the current screen size and options
+local function area(x, y, w, h, facing)
+  local a = { x = x, y = y, w = w, h = h, facing = facing }
+  a.r = player_layout(local_size(a))
+  return a
+end
+
+-- the whole counter page for the current screen size and options:
+-- L.areas[p] for each player, the Reset and Options buttons, and the divider lines
 local function layout()
-  local L = { turned = (opts.face == 'them') }
-  local opp
+  local L = { areas = {}, lines = {} }
+  local same = (opts.face == 'me')
+  local four = (opts.players == 4)
   if W > H then
+    -- landscape: players left and right of a centre column; in 4-player each side is split
+    -- into a top and a bottom player, who sit at the top and bottom long edges
     local sw = 120
     local hw = (W - sw) // 2
-    L[1] = half_layout(W - hw, 0, hw, H)
-    opp = { 0, 0, hw, H }
     L.strip = { x = hw, y = 0, w = sw, h = H }
     L.reset = { x = hw + 5, y = H // 2 - 90, w = sw - 10, h = 80 }
     L.options = { x = hw + 5, y = H // 2 + 10, w = sw - 10, h = 80 }
+    L.lines = { { hw, 0, hw, H }, { hw + sw, 0, hw + sw, H } }
+    if four then
+      local h2 = H // 2
+      L.areas[1] = area(0, h2, hw, H - h2, 'bottom')
+      L.areas[2] = area(W - hw, h2, hw, H - h2, 'bottom')
+      L.areas[3] = area(W - hw, 0, hw, h2, same and 'bottom' or 'top')
+      L.areas[4] = area(0, 0, hw, h2, same and 'bottom' or 'top')
+      L.lines[3] = { 0, h2, hw, h2 }
+      L.lines[4] = { W - hw, h2, W, h2 }
+    else
+      L.areas[1] = area(W - hw, 0, hw, H, 'bottom')
+      L.areas[2] = area(0, 0, hw, H, same and 'bottom' or 'top')
+    end
   else
+    -- portrait: players above and below a centre strip; in 4-player each half is split into
+    -- a left and a right player, who sit at the left and right long edges
     local sh = 80
     local hh = (H - sh) // 2
-    L[1] = half_layout(0, H - hh, W, hh)
-    opp = { 0, 0, W, hh }
     L.strip = { x = 0, y = hh, w = W, h = sh }
     L.reset = { x = 30, y = hh + M, w = 190, h = sh - 2 * M }
     L.options = { x = W - 220, y = hh + M, w = 190, h = sh - 2 * M }
+    L.lines = { { 0, hh + 5, W, hh + 5 }, { 0, hh + sh - 5, W, hh + sh - 5 } }
+    if four then
+      local w2 = W // 2
+      L.areas[1] = area(0, H - hh, w2, hh, same and 'bottom' or 'left')
+      L.areas[2] = area(w2, H - hh, W - w2, hh, same and 'bottom' or 'right')
+      L.areas[3] = area(w2, 0, W - w2, hh, same and 'bottom' or 'right')
+      L.areas[4] = area(0, 0, w2, hh, same and 'bottom' or 'left')
+      L.lines[3] = { w2, 0, w2, hh }
+      L.lines[4] = { w2, H - hh, w2, H }
+    else
+      L.areas[1] = area(0, H - hh, W, hh, 'bottom')
+      L.areas[2] = area(0, 0, W, hh, same and 'bottom' or 'top')
+    end
   end
-  L[2] = L.turned and L[1] or half_layout(opp[1], opp[2], opp[3], opp[4])
   return L
 end
 
 local OPTION_ROWS = {
-  { key = 'face', label = "Opponent's total", choices = { { 'them', 'Faces them' }, { 'me', 'Faces me' } } },
+  { key = 'players', label = 'Players', choices = { { 2, '2 players' }, { 4, '4 players' } } },
+  { key = 'start', label = 'Starting life', choices = { { 20, '20' }, { 25, '25' }, { 30, '30' }, { 40, '40' } } },
+  { key = 'face', label = 'Totals face', choices = { { 'them', 'Each player' }, { 'me', 'Same way' } } },
   { key = 'screen', label = 'Screen', choices = { { 'portrait', 'Portrait' }, { 'landscape', 'Landscape' } } },
 }
 
 -- the options page: per row a label position and one rect per choice; and the Done button
+-- (top right, so the rows can use the rest of a landscape screen)
 local function options_layout()
   local m = 20
-  local bw = (W - 3 * m) // 2
-  local rows, y = {}, 80
+  local step = math.min(150, (H - 76) // #OPTION_ROWS)
+  local bh = math.min(70, step - 40)
+  local rows, y = {}, 76
   for i, row in ipairs(OPTION_ROWS) do
+    local n = #row.choices
+    local bw = (W - (n + 1) * m) // n
     local r = { label_y = y, rects = {} }
-    for k = 1, #row.choices do
-      r.rects[k] = { x = m + (k - 1) * (bw + m), y = y + 40, w = bw, h = 70 }
+    for k = 1, n do
+      r.rects[k] = { x = m + (k - 1) * (bw + m), y = y + 32, w = bw, h = bh }
     end
     rows[i] = r
-    y = y + 150
+    y = y + step
   end
-  return rows, { x = (W - 200) // 2, y = H - 100, w = 200, h = 70 }
+  return rows, { x = W - 170, y = 10, w = 150, h = 56 }
 end
 
 ------------------------------------------------------------------ drawing helpers
 
--- a filled rectangle, turned 180 degrees about the screen's centre when `turned`
-local function block(gg, x, y, w, h, turned)
-  if turned then x, y = W - x - w, H - y - h end
-  gg:rect(x, y, w, h, { fill = true })
+-- a filled rectangle given in an area's upright coordinates
+local function block(gg, a, x, y, w, h)
+  local sx, sy, sw, sh = to_screen(a, x, y, w, h)
+  gg:rect(sx, sy, sw, sh, { fill = true })
 end
 
--- an outlined rectangle, turned the same way
-local function frame(gg, r, turned, lw)
-  local x, y = r.x, r.y
-  if turned then x, y = W - x - r.w, H - y - r.h end
-  gg:rect(x, y, r.w, r.h, { line_width = lw or 3 })
+-- an outlined rectangle; `a` turns it from an area's upright coordinates (nil: screen)
+local function frame(gg, r, a, lw)
+  local x, y, w, h = r.x, r.y, r.w, r.h
+  if a then x, y, w, h = to_screen(a, x, y, w, h) end
+  gg:rect(x, y, w, h, { line_width = lw or 3 })
 end
 
 -- seven-segment characters: a top, b upper right, c lower right, d bottom, e lower left,
@@ -144,33 +224,28 @@ local function segment_rect(s, x, y, w, h, t)
   end
 end
 
-local function draw_char(gg, ch, x, y, w, h, t, turned)
+local function draw_char(gg, a, ch, x, y, w, h, t)
   if ch == '+' then
-    block(gg, x, y + h // 2 - t // 2, w, t, turned)
-    block(gg, x + (w - t) // 2, y + h // 2 - w // 2, t, w, turned)
+    block(gg, a, x, y + h // 2 - t // 2, w, t)
+    block(gg, a, x + (w - t) // 2, y + h // 2 - w // 2, t, w)
     return
   end
   local segs = SEGMENTS[ch]
   if not segs then return end
   for s in segs:gmatch('.') do
-    local sx, sy, sw, sh = segment_rect(s, x, y, w, h, t)
-    block(gg, sx, sy, sw, sh, turned)
+    block(gg, a, segment_rect(s, x, y, w, h, t))
   end
 end
 
--- character size: width = h/2, gap = h*0.15, stroke = h/9
-local function char_metrics(h)
-  return h // 2, h * 15 // 100, math.max(6, h // 9)
-end
-
--- a string of drawn characters, `h` tall, centred in the box (box in upright coordinates)
-local function draw_string(gg, s, box, h, turned)
-  local w, gap, t = char_metrics(h)
+-- a string of drawn characters, `h` tall, centred in the box: width = h/2, gap = h*0.15,
+-- stroke = h/9
+local function draw_string(gg, a, s, box, h)
+  local w, gap, t = h // 2, h * 15 // 100, math.max(6, h // 9)
   local total = #s * w + (#s - 1) * gap
   local x = box.x + (box.w - total) // 2
   local y = box.y + (box.h - h) // 2
   for i = 1, #s do
-    draw_char(gg, s:sub(i, i), x + (i - 1) * (w + gap), y, w, h, t, turned)
+    draw_char(gg, a, s:sub(i, i), x + (i - 1) * (w + gap), y, w, h, t)
   end
 end
 
@@ -182,27 +257,26 @@ local function digit_height(n, box)
 end
 
 -- a plus or minus sign centred in a button
-local SIGN_LEN, SIGN_T = 44, 10
-local function draw_sign(gg, r, plus, turned)
+local function draw_sign(gg, a, r, plus)
+  local len, t = math.min(44, r.w - 30, r.h - 30), 10
   local cx, cy = r.x + r.w // 2, r.y + r.h // 2
-  block(gg, cx - SIGN_LEN // 2, cy - SIGN_T // 2, SIGN_LEN, SIGN_T, turned)
-  if plus then block(gg, cx - SIGN_T // 2, cy - SIGN_LEN // 2, SIGN_T, SIGN_LEN, turned) end
+  block(gg, a, cx - len // 2, cy - t // 2, len, t)
+  if plus then block(gg, a, cx - t // 2, cy - len // 2, t, len) end
 end
 
 local LABEL5_H = 56
 
-local function draw_half(gg, L, p)
-  local turned = (p == 2 and L.turned)
-  local r = L[p]
-  for _k, name in ipairs({ 'minus5', 'minus1', 'plus1', 'plus5' }) do frame(gg, r[name], turned) end
-  draw_sign(gg, r.minus1, false, turned)
-  draw_sign(gg, r.plus1, true, turned)
-  -- the +5 / -5 labels: as tall as LABEL5_H, smaller when the button is narrow
-  local lh = math.min(LABEL5_H, (r.plus5.w - 20) * 20 // 23)
-  draw_string(gg, '-5', r.minus5, lh, turned)
-  draw_string(gg, '+5', r.plus5, lh, turned)
+local function draw_player(gg, a, p)
+  local r = a.r
+  for _k, name in ipairs({ 'minus5', 'minus1', 'plus1', 'plus5' }) do frame(gg, r[name], a) end
+  draw_sign(gg, a, r.minus1, false)
+  draw_sign(gg, a, r.plus1, true)
+  -- the +5 / -5 labels: as tall as LABEL5_H, smaller when the button is small
+  local lh = math.min(LABEL5_H, (r.plus5.w - 20) * 20 // 23, r.plus5.h - 16)
+  draw_string(gg, a, '-5', r.minus5, lh)
+  draw_string(gg, a, '+5', r.plus5, lh)
   local s = tostring(life[p])
-  draw_string(gg, s, r.num, digit_height(#s, r.num), turned)
+  draw_string(gg, a, s, r.num, digit_height(#s, r.num))
 end
 
 local function font(name)
@@ -222,20 +296,26 @@ end
 
 local function save()
   pcall(function()
-    ctx.storage:write(SAVE_FILE, 'p1=' .. life[1] .. '\np2=' .. life[2] ..
-      '\nface=' .. opts.face .. '\nscreen=' .. opts.screen .. '\n')
+    local t = {}
+    for p = 1, MAX_PLAYERS do t[#t + 1] = 'p' .. p .. '=' .. life[p] end
+    for _k, row in ipairs(OPTION_ROWS) do t[#t + 1] = row.key .. '=' .. tostring(opts[row.key]) end
+    ctx.storage:write(SAVE_FILE, table.concat(t, '\n') .. '\n')
   end)
 end
 
 local function load()
   local ok, s = pcall(function() return ctx.storage:read(SAVE_FILE) end)
   if not ok or type(s) ~= 'string' then return end
-  local p1, p2 = s:match('p1=(%-?%d+)'), s:match('p2=(%-?%d+)')
-  if p1 then life[1] = tonumber(p1) end
-  if p2 then life[2] = tonumber(p2) end
-  local face, screen = s:match('face=(%a+)'), s:match('screen=(%a+)')
-  if face == 'them' or face == 'me' then opts.face = face end
-  if screen == 'portrait' or screen == 'landscape' then opts.screen = screen end
+  for p = 1, MAX_PLAYERS do
+    local v = s:match('p' .. p .. '=(%-?%d+)')
+    if v then life[p] = tonumber(v) end
+  end
+  for _k, row in ipairs(OPTION_ROWS) do
+    local v = s:match(row.key .. '=(%w+)')
+    for _j, choice in ipairs(row.choices) do
+      if v and tostring(choice[1]) == v then opts[row.key] = choice[1] end
+    end
+  end
 end
 
 local function change(p, d)
@@ -245,14 +325,14 @@ local function change(p, d)
 end
 
 local function do_reset()
-  life[1], life[2] = START, START
+  for p = 1, MAX_PLAYERS do life[p] = opts.start end
   reset_armed = false
   save()
 end
 
 local function ask_reset()
   local ok = pcall(function()
-    ctx.dialog:confirm({ title = 'Reset', text = 'Set both life totals back to ' .. START .. '?' },
+    ctx.dialog:confirm({ title = 'Reset', text = 'Set every life total back to ' .. opts.start .. '?' },
       function(_c, yes)
         if yes then do_reset() end
         pcall(function() ctx:invalidate() end)
@@ -266,7 +346,18 @@ end
 
 local function set_option(key, value)
   if opts[key] == value then return end
+  local old = opts[key]
   opts[key] = value
+  if key == 'start' then
+    -- a new starting life applies at the next Reset, or at once while nobody's total has changed
+    local untouched = true
+    for p = 1, MAX_PLAYERS do
+      if life[p] ~= old then untouched = false end
+    end
+    if untouched then
+      for p = 1, MAX_PLAYERS do life[p] = value end
+    end
+  end
   if key == 'screen' then apply_orientation() end
   save()
 end
@@ -284,11 +375,13 @@ local function tap_counter(x, y)
   if inside(L.reset, x, y) then ask_reset(); return end
   if inside(L.options, x, y) then reset_armed = false; page = 'options'; return end
   reset_armed = false
-  for p = 1, 2 do
-    local tx, ty = x, y
-    if p == 2 and L.turned then tx, ty = W - x, H - y end   -- turn the tap back
-    for name, d in pairs(STEPS) do
-      if inside(L[p][name], tx, ty) then change(p, d); return end
+  for p, a in ipairs(L.areas) do
+    if inside(a, x, y) then
+      local lx, ly = to_local(a, x, y)
+      for name, d in pairs(STEPS) do
+        if inside(a.r[name], lx, ly) then change(p, d); return end
+      end
+      return
     end
   end
 end
@@ -320,18 +413,12 @@ end
 
 local function draw_counter(gg)
   local L = layout()
-  draw_half(gg, L, 2)
-  draw_half(gg, L, 1)
-  local s = L.strip
-  if W > H then
-    gg:line(s.x, 0, s.x, H); gg:line(s.x + s.w, 0, s.x + s.w, H)
-  else
-    gg:line(0, s.y + 5, W, s.y + 5); gg:line(0, s.y + s.h - 5, W, s.y + s.h - 5)
-  end
+  for p, a in ipairs(L.areas) do draw_player(gg, a, p) end
+  for _k, l in ipairs(L.lines) do gg:line(l[1], l[2], l[3], l[4]) end
   local fname = W > H and 'medium' or 'large'
-  frame(gg, L.reset, false)
+  frame(gg, L.reset)
   text_centred(gg, reset_armed and 'Sure?' or 'Reset', L.reset, fname)
-  frame(gg, L.options, false)
+  frame(gg, L.options)
   text_centred(gg, 'Options', L.options, fname)
 end
 
@@ -343,12 +430,12 @@ local function draw_options(gg)
     for k, choice in ipairs(row.choices) do
       local r = rows[i].rects[k]
       local selected = (opts[row.key] == choice[1])
-      frame(gg, r, false, selected and 3 or 1)
-      if selected then frame(gg, { x = r.x + 6, y = r.y + 6, w = r.w - 12, h = r.h - 12 }, false, 2) end
+      frame(gg, r, nil, selected and 3 or 1)
+      if selected then frame(gg, { x = r.x + 6, y = r.y + 6, w = r.w - 12, h = r.h - 12 }, nil, 2) end
       text_centred(gg, choice[2], r, 'large')
     end
   end
-  frame(gg, done, false)
+  frame(gg, done)
   text_centred(gg, 'Done', done, 'large')
 end
 
@@ -400,12 +487,26 @@ end
 
 if rawget(_G, '__TEST') then
   __TEST.api = {
-    life = function() return life[1], life[2] end,
-    set = function(a, b) life[1], life[2] = a, b end,
-    opts = function() return opts.face, opts.screen end,
+    life = function() return life[1], life[2], life[3], life[4] end,
+    set = function(...)
+      local v = { ... }
+      for p = 1, MAX_PLAYERS do life[p] = v[p] or opts.start end
+    end,
+    opts = function() return opts end,
     page = function() return page end,
     layout = layout,
     options_layout = options_layout,
-    digit_height = digit_height,
+    option_index = function(key)
+      for i, row in ipairs(OPTION_ROWS) do
+        if row.key == key then return i end
+      end
+    end,
+    -- the screen point at the centre of player p's button `name`
+    point = function(p, name)
+      local a = layout().areas[p]
+      local r = a.r[name]
+      local x, y, w, h = to_screen(a, r.x, r.y, r.w, r.h)
+      return x + w // 2, y + h // 2
+    end,
   }
 end

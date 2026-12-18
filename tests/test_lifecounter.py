@@ -4,9 +4,9 @@
 
 A fake host (ctx, g) records draw commands; taps are sent through on_input like the device does.
 ctx.screen:set_orientation swaps the fake screen's width and height, as the device's host does.
-With --png each layout is drawn to an image in OUT_DIR for a visual check.
+With --png every layout is drawn to an image in OUT_DIR for a visual check.
 """
-import os, sys
+import itertools, os, sys
 
 from lupa import LuaRuntime
 
@@ -45,6 +45,10 @@ function tap(x, y) return on_input(ctx, { type = 'pointer', phase = 'up', gestur
 function key(k, phase, t) return on_input(ctx, { type = 'key', key = k, phase = phase, time_ms = t }) end
 '''
 
+CHOICES = {'players': [2, 4], 'start': [20, 25, 30, 40], 'face': ['them', 'me'],
+           'screen': ['portrait', 'landscape']}
+BUTTONS = (('plus1', 1), ('plus5', 5), ('minus1', -1), ('minus5', -5))
+
 
 def fresh(saved=None):
     lua = LuaRuntime()
@@ -61,43 +65,43 @@ def screen(lua):
     return s.width, s.height
 
 
-def life(lua):
-    return tuple(lua.eval('{__TEST.api.life()}').values())
+def life(lua, n=4):
+    return tuple(lua.eval('{__TEST.api.life()}').values())[:n]
 
 
-def opts(lua):
-    return tuple(lua.eval('{__TEST.api.opts()}').values())
+def opt(lua, key):
+    return lua.eval('__TEST.api.opts()')[key]
 
 
 def page(lua):
     return lua.eval('__TEST.api.page()')
 
 
-def rect_centre(r):
+def setlife(lua, *v):
+    lua.eval('__TEST.api.set(%s)' % ', '.join(str(x) for x in v))
+
+
+def centre(r):
     return r.x + r.w // 2, r.y + r.h // 2
 
 
-def button(lua, p, name):
-    """Screen point at the centre of player p's button (p=2 turned when the opponent faces them)."""
-    L = lua.eval('__TEST.api.layout()')
-    x, y = rect_centre(L[p][name])
-    if p == 2 and L.turned:
-        w, h = screen(lua)
-        x, y = w - x, h - y
-    return x, y
+def point(lua, p, name):
+    return tuple(lua.eval('{__TEST.api.point(%d, "%s")}' % (p, name)).values())
 
 
 def strip(lua, name):
-    return rect_centre(lua.eval('__TEST.api.layout()')[name])
+    return centre(lua.eval('__TEST.api.layout()')[name])
 
 
-def option(lua, row, k):
+def choose(lua, key, value):
+    """Open Options, tap the choice, tap Done."""
+    G = lua.globals()
+    G.tap(*strip(lua, 'options'))
     rows = lua.eval('{__TEST.api.options_layout()}')
-    return rect_centre(rows[1][row].rects[k])
-
-
-def done_button(lua):
-    return rect_centre(lua.eval('{__TEST.api.options_layout()}')[2])
+    i = lua.eval('__TEST.api.option_index("%s")' % key)
+    G.tap(*centre(rows[1][i].rects[CHOICES[key].index(value) + 1]))
+    G.tap(*centre(lua.eval('{__TEST.api.options_layout()}')[2]))   # Done moves when the screen turns
+    assert page(lua) == 'counter'
 
 
 def draw(lua):
@@ -111,105 +115,153 @@ def check(cond, msg):
     print('ok  ', msg)
 
 
-def check_counter(lua, tag):
-    """Every button changes the right player by the right step, and the screen draws cleanly."""
+def facing_of(lua, p):
+    return lua.eval('__TEST.api.layout().areas[%d].facing' % p)
+
+
+def check_facing(lua, p, facing, tag):
+    """Independent of the app's turning code: a player's +1 must be on their right of their -1.
+    Facing the bottom, 'right' is +x on screen; the top, -x; the left edge, +y; the right edge, -y."""
+    m1, p1 = point(lua, p, 'minus1'), point(lua, p, 'plus1')
+    right = {'bottom': (1, 0), 'top': (-1, 0), 'left': (0, 1), 'right': (0, -1)}[facing]
+    d = (p1[0] - m1[0], p1[1] - m1[1])
+    along = d[0] * right[0] + d[1] * right[1]
+    across = d[0] * right[1] - d[1] * right[0]
+    check(along > 0 and across == 0, "%s: player %d's +1 is on their right of -1 (facing %s)" % (tag, p, facing))
+
+
+def check_layout(lua, tag):
     G = lua.globals()
     w, h = screen(lua)
-    lua.eval('__TEST.api.set(20, 20)')
-    for p in (1, 2):
-        for name, d in (('plus1', 1), ('plus5', 5), ('minus1', -1), ('minus5', -5)):
+    n = opt(lua, 'players')
+    areas = lua.eval('__TEST.api.layout().areas')
+    check(len(areas) == n, '%s: %d player areas' % (tag, n))
+    for p in range(1, n + 1):
+        a = areas[p]
+        check(a.x >= 0 and a.y >= 0 and a.x + a.w <= w and a.y + a.h <= h, '%s: area %d on screen' % (tag, p))
+        for q in range(p + 1, n + 1):
+            b = areas[q]
+            check(a.x + a.w <= b.x or b.x + b.w <= a.x or a.y + a.h <= b.y or b.y + b.h <= a.y,
+                  '%s: areas %d and %d do not overlap' % (tag, p, q))
+        check_facing(lua, p, facing_of(lua, p), tag)
+    # each button changes only its own player, by its step
+    start = opt(lua, 'start')
+    setlife(lua, *[start] * 4)
+    for p in range(1, n + 1):
+        for name, d in BUTTONS:
             before = life(lua)
-            G.tap(*button(lua, p, name))
-            after = life(lua)
+            G.tap(*point(lua, p, name))
             want = list(before); want[p - 1] += d
-            check(after == tuple(want), '%s: player %d %s changes by %+d' % (tag, p, name, d))
-    for p in (1, 2):
-        G.tap(*button(lua, p, 'num'))
-    check(life(lua) == (20, 20), '%s: tapping a number changes nothing' % tag)
-    for a, b in ((20, 20), (-15, 120), (-150, 1000)):
-        lua.eval('__TEST.api.set(%d, %d)' % (a, b))
+            check(life(lua) == tuple(want), '%s: player %d %s changes by %+d' % (tag, p, name, d))
+        G.tap(*point(lua, p, 'num'))
+    check(life(lua) == (start,) * 4, '%s: tapping numbers changes nothing' % tag)
+    # drawing
+    for vals in ((start,) * 4, (-15, 120, 7, -3), (-150, 1000, -99, 999)):
+        setlife(lua, *vals)
         cmds = draw(lua)
-        check(not any(c[0] == 'text' and 'ERR' in str(c[3]) for c in cmds), '%s: draws %d / %d without errors' % (tag, a, b))
+        check(not any(c[0] == 'text' and 'ERR' in str(c[3]) for c in cmds), '%s: draws %s without errors' % (tag, vals))
         rects = [c for c in cmds if c[0] == 'rect']
         check(all(c[1] >= 0 and c[2] >= 0 and c[1] + c[3] <= w and c[2] + c[4] <= h for c in rects),
-              '%s: everything on screen for %d / %d' % (tag, a, b))
-        check(len(cmds) < 300, '%s: draw commands well under the ~1000 limit (%d)' % (tag, len(cmds)))
-    lua.eval('__TEST.api.set(20, 20)')
+              '%s: everything on screen for %s' % (tag, vals))
+        check(len(cmds) < 500, '%s: draw commands well under the ~1000 limit (%d)' % (tag, len(cmds)))
+    setlife(lua, *[start] * 4)
 
 
 def main():
     outdir = sys.argv[sys.argv.index('--png') + 1] if '--png' in sys.argv else None
     lua = fresh()
     G = lua.globals()
-    check(life(lua) == (20, 20), 'both start at 20')
-    check(opts(lua) == ('them', 'portrait'), 'defaults: opponent faces them, portrait')
+    check(life(lua) == (20, 20, 20, 20), 'everyone starts at 20')
+    check((opt(lua, 'players'), opt(lua, 'face'), opt(lua, 'screen')) == (2, 'them', 'portrait'),
+          'defaults: 2 players, totals face each player, portrait')
 
-    # portrait, opponent turned
-    check_counter(lua, 'portrait/them')
-    check(button(lua, 2, 'plus1')[0] < 240, "opponent's +1 sits on the screen's left (their right)")
-    if outdir: render(draw(lua), screen(lua), os.path.join(outdir, 'portrait-them.png'))
+    # every layout
+    for players, face, scr in itertools.product((2, 4), ('them', 'me'), ('portrait', 'landscape')):
+        choose(lua, 'players', players); choose(lua, 'face', face); choose(lua, 'screen', scr)
+        check(screen(lua) == ((480, 800) if scr == 'portrait' else (800, 480)), 'screen turned to ' + scr)
+        tag = '%dp/%s/%s' % (players, face, scr)
+        check_layout(lua, tag)
+        if outdir:
+            setlife(lua, 20, 20, 20, 20)
+            render(draw(lua), screen(lua), os.path.join(outdir, '%dp-%s-%s.png' % (players, face, scr)))
 
-    # negative life and side keys
-    lua.eval('__TEST.api.set(2, 20)')
-    G.tap(*button(lua, 1, 'minus5')); check(life(lua) == (-3, 20), 'life can go negative')
+    # who faces where
+    choose(lua, 'screen', 'portrait'); choose(lua, 'face', 'them')
+    choose(lua, 'players', 2)
+    check([facing_of(lua, p) for p in (1, 2)] == ['bottom', 'top'], '2p portrait: opponent turned to the top')
+    choose(lua, 'players', 4)
+    check([facing_of(lua, p) for p in (1, 2, 3, 4)] == ['left', 'right', 'right', 'left'],
+          '4p portrait: two players at each long side')
+    choose(lua, 'screen', 'landscape')
+    check([facing_of(lua, p) for p in (1, 2, 3, 4)] == ['bottom', 'bottom', 'top', 'top'],
+          '4p landscape: two players at each long side')
+    choose(lua, 'face', 'me')
+    check(all(facing_of(lua, p) == 'bottom' for p in (1, 2, 3, 4)), '4p same way: all upright')
+    choose(lua, 'screen', 'portrait'); choose(lua, 'face', 'them')
+
+    # negative life and side keys (player 1)
+    setlife(lua, 2, 20, 20, 20)
+    G.tap(*point(lua, 1, 'minus5')); check(life(lua) == (-3, 20, 20, 20), 'life can go negative')
     G.key('up', 'down', 1000); G.key('up', 'up', 1050); G.key('up', 'down', 1100)
-    check(life(lua) == (-2, 20), 'side key up: one change per press (release and repeat ignored)')
-    G.key('down', 'down', 2000); check(life(lua) == (-3, 20), 'side key down takes one')
+    check(life(lua)[0] == -2, 'side key up: one change per press (release and repeat ignored)')
+    G.key('down', 'down', 2000); check(life(lua)[0] == -3, 'side key down takes one')
     check(G.key('back', 'up', 3000) is False, 'back on the counter is left to the host')
 
     # reset
+    setlife(lua, 1, 2, 3, 4)
     G.dialog_answer = False; G.tap(*strip(lua, 'reset'))
-    check(life(lua) == (-3, 20), 'reset answered "no" keeps the totals')
+    check(life(lua) == (1, 2, 3, 4), 'reset answered "no" keeps the totals')
     G.dialog_answer = True; G.tap(*strip(lua, 'reset'))
-    check(life(lua) == (20, 20), 'reset answered "yes" sets both to 20')
+    check(life(lua) == (20, 20, 20, 20), 'reset answered "yes" sets all four to 20')
 
     # options page
     G.tap(*strip(lua, 'options')); check(page(lua) == 'options', 'Options opens the options page')
     cmds = draw(lua)
-    check(any(c[0] == 'text' and c[3] == 'Faces them' for c in cmds), 'options page draws its choices')
-    G.key('up', 'down', 5000); check(life(lua) == (20, 20), 'side keys do nothing on the options page')
+    check(any(c[0] == 'text' and c[3] == '4 players' for c in cmds), 'options page draws its choices')
+    if outdir:
+        render(cmds, screen(lua), os.path.join(outdir, 'options-portrait.png'))
+    G.key('up', 'down', 5000); check(life(lua)[0] == 20, 'side keys do nothing on the options page')
     G.key('back', 'down', 6000); G.key('back', 'up', 6100)
     check(page(lua) == 'counter', 'back closes the options page')
-
-    G.tap(*strip(lua, 'options')); G.tap(*option(lua, 1, 2))
-    check(opts(lua) == ('me', 'portrait'), "choosing Faces me sets the opponent's total upright")
-    G.tap(*done_button(lua)); check(page(lua) == 'counter', 'Done returns to the counter')
-    check_counter(lua, 'portrait/me')
-    check(button(lua, 2, 'plus1')[0] > 240, "upright opponent's +1 sits on the screen's right")
-    if outdir: render(draw(lua), screen(lua), os.path.join(outdir, 'portrait-me.png'))
-
-    # landscape
-    G.tap(*strip(lua, 'options')); G.tap(*option(lua, 2, 2))
-    check(opts(lua) == ('me', 'landscape') and screen(lua) == (800, 480), 'choosing Landscape turns the screen')
-    draw(lua)
-    G.tap(*done_button(lua))
-    check_counter(lua, 'landscape/me')
-    if outdir: render(draw(lua), screen(lua), os.path.join(outdir, 'landscape-me.png'))
-    G.tap(*strip(lua, 'options')); G.tap(*option(lua, 1, 1)); G.tap(*done_button(lua))
-    check(opts(lua) == ('them', 'landscape'), 'landscape with the opponent facing them')
-    check_counter(lua, 'landscape/them')
-    if outdir: render(draw(lua), screen(lua), os.path.join(outdir, 'landscape-them.png'))
+    choose(lua, 'screen', 'landscape')
+    G.tap(*strip(lua, 'options'))
+    rows, done = lua.eval('{__TEST.api.options_layout()}').values()
+    last = rows[len(rows)].rects
+    check(all(last[k].y + last[k].h <= 480 for k in last), 'every option fits on the landscape screen')
     if outdir:
-        G.tap(*strip(lua, 'options'))
         render(draw(lua), screen(lua), os.path.join(outdir, 'options-landscape.png'))
-        G.tap(*done_button(lua))
+    G.tap(*centre(done))
+    choose(lua, 'screen', 'portrait')
+
+    # starting life
+    choose(lua, 'start', 40)
+    check(life(lua) == (40,) * 4, 'Starting life 40 applies at once while every total is unchanged')
+    G.tap(*point(lua, 3, 'minus5'))
+    choose(lua, 'start', 20)
+    check(opt(lua, 'start') == 20 and life(lua) == (40, 40, 35, 40), 'Starting life during a game keeps the totals')
+    G.tap(*strip(lua, 'reset'))
+    check(life(lua) == (20,) * 4, 'Reset uses the new starting life')
+    choose(lua, 'start', 30)
+    check(life(lua) == (30,) * 4, 'Starting life 30')
 
     # saving
-    lua.eval('__TEST.api.set(-7, 33)'); G.tap(*button(lua, 1, 'plus1'))
-    saved = G.storage['life.txt']
-    lua2 = fresh(saved)
-    check(life(lua2) == (-6, 33), 'totals are restored on load')
-    check(opts(lua2) == ('them', 'landscape') and screen(lua2) == (800, 480), 'options are restored, landscape applied on load')
-
-    G.tap(*strip(lua, 'options')); G.tap(*option(lua, 2, 1))
-    check(screen(lua) == (480, 800), 'choosing Portrait turns the screen back')
-    if outdir: render(draw(lua), screen(lua), os.path.join(outdir, 'options-portrait.png'))
+    choose(lua, 'screen', 'landscape')
+    setlife(lua, -7, 33, 12, 5); G.tap(*point(lua, 1, 'plus1'))
+    lua2 = fresh(G.storage['life.txt'])
+    check(life(lua2) == (-6, 33, 12, 5), 'totals are restored on load')
+    check((opt(lua2, 'players'), opt(lua2, 'start'), opt(lua2, 'face'), opt(lua2, 'screen')) == (4, 30, 'them', 'landscape'),
+          'options are restored')
+    check(screen(lua2) == (800, 480), 'landscape is applied on load')
+    old = 'p1=3\np2=19\nstart=40\nface=me\nscreen=portrait\n'
+    lua3 = fresh(old)
+    check(life(lua3, 2) == (3, 19) and opt(lua3, 'players') == 2 and opt(lua3, 'face') == 'me' and opt(lua3, 'start') == 40,
+          'a save file from the 2-player version still loads')
 
     # no dialog on the host: tap twice
-    G.tap(*done_button(lua))
-    G.ctx.dialog = None; lua.eval('__TEST.api.set(5, 7)')
-    G.tap(*strip(lua, 'reset')); check(life(lua) == (5, 7), 'without a dialog, the first reset tap only arms')
-    G.tap(*strip(lua, 'reset')); check(life(lua) == (20, 20), 'without a dialog, the second reset tap resets')
+    choose(lua, 'screen', 'portrait')
+    G.ctx.dialog = None; setlife(lua, 5, 7, 9, 11)
+    G.tap(*strip(lua, 'reset')); check(life(lua) == (5, 7, 9, 11), 'without a dialog, the first reset tap only arms')
+    G.tap(*strip(lua, 'reset')); check(life(lua) == (30,) * 4, 'without a dialog, the second reset tap resets')
 
     if outdir: print('wrote previews to', outdir)
     print('all tests passed')
