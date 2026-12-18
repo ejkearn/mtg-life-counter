@@ -83,8 +83,17 @@ The life totals for **both** players are drawn from filled rectangles rather tha
 
 **v1 status (2026-12-18):** works on the device (firmware 26121707). Both halves read correctly, taps update in under a second, Reset confirms, side keys work, totals survive leaving the app, and ghosting isn't noticeable.
 
-## Later ideas (not v1)
-- ±5 buttons or long-press for bigger changes
+## v2: Options page and ±5 buttons
+- [x] **Options** button in the middle strip opens a full-screen Options page (Done or Back returns)
+  - **Opponent's total:** Faces them (turned 180°) / Faces me (upright)
+  - **Screen:** Portrait / Landscape (host rotation via `ctx.screen:set_orientation`; halves side by side, buttons in a row under each total)
+  - Options are saved with the totals and applied on load
+- [x] Four buttons per player: −5, −1, +1, +5. ±1 show a small sign; ±5 show drawn "+5" / "−5" labels.
+- [x] Offline tests cover all four layouts, the options page, and saving
+- [x] Tested on the device: all buttons in all four layouts, landscape taps, labels, options saved
+
+## Later ideas
+- Long-press for bigger changes
 - Commander mode (starting life 40), more players
 - Poison counters, commander damage
 - A history log of life changes
