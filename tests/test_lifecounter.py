@@ -39,6 +39,7 @@ g = {
   clear = function(self) cmds = {} end,
   rect = function(self, x, y, w, h, o) cmds[#cmds + 1] = { 'rect', x, y, w, h, o and o.fill or false, o and o.line_width or 1 } end,
   line = function(self, x1, y1, x2, y2) cmds[#cmds + 1] = { 'line', x1, y1, x2, y2 } end,
+  circle = function(self, x, y, r) cmds[#cmds + 1] = { 'circle', x, y, r } end,
   text = function(self, x, y, s) cmds[#cmds + 1] = { 'text', x, y, s } end,
 }
 function tap(x, y, t) return on_input(ctx, { type = 'pointer', phase = 'up', gesture = 'tap', x = x, y = y, time_ms = t }) end
@@ -342,6 +343,66 @@ def main():
     check(life(lua)[:2] == (40, 40) and hist(lua, 2) == ('', 40), 'a starting life applied at once clears the history')
     choose(lua, 'start', 30)
 
+    # storm and mana counters
+    def counters():
+        return tuple(lua.eval('{__TEST.api.counters()}').values())
+
+    def ctap(path):
+        C = lua.eval('__TEST.api.counters_layout()')
+        r = C
+        for k in path:
+            r = r[k]
+        G.tap(*centre(r))
+
+    for scr in ('portrait', 'landscape'):
+        choose(lua, 'screen', scr)
+        G.tap(*strip(lua, 'reset'))
+        G.tap(*strip(lua, 'counters')); check(page(lua) == 'counters', '%s: Counters opens the counters page' % scr)
+        w, h = screen(lua)
+        C = lua.eval('__TEST.api.counters_layout()')
+        boxes = [C.done, C.clear, C.newturn, C.storm.minus, C.storm.num, C.storm.plus]
+        boxes += [C.rows[i][k] for i in range(1, 7) for k in ('minus', 'num', 'plus', 'label')]
+        check(all(b.x >= 0 and b.y >= 0 and b.x + b.w <= w and b.y + b.h <= h for b in boxes), '%s: every counter fits on screen' % scr)
+        flat = [(b.x, b.y, b.w, b.h) for b in boxes]
+        check(all(a[0] + a[2] <= b[0] or b[0] + b[2] <= a[0] or a[1] + a[3] <= b[1] or b[1] + b[3] <= a[1]
+                  for i, a in enumerate(flat) for b in flat[i + 1:]), '%s: no counter buttons overlap' % scr)
+        before = life(lua)
+        for _ in range(3): ctap(['storm', 'plus'])
+        ctap(['storm', 'minus'])
+        check(counters()[0] == 2, '%s: storm + and -' % scr)
+        for i in range(1, 7):
+            for _ in range(i): ctap(['rows', i, 'plus'])
+        ctap(['rows', 1, 'minus']); ctap(['rows', 1, 'minus'])
+        check(counters() == (2, 0, 2, 3, 4, 5, 6), '%s: each mana colour counts on its own, never below 0' % scr)
+        check(life(lua) == before, '%s: the counters page leaves the life totals alone' % scr)
+        cmds = draw(lua)
+        check(not any(c[0] == 'text' and 'ERR' in str(c[3]) for c in cmds), '%s: counters page draws without errors' % scr)
+        rects = [c for c in cmds if c[0] == 'rect']
+        check(all(c[1] >= 0 and c[2] >= 0 and c[1] + c[3] <= w and c[2] + c[4] <= h for c in rects),
+              '%s: counters page drawn on screen' % scr)
+        check(len(cmds) < 600, '%s: counters page within the draw limit (%d)' % (scr, len(cmds)))
+        if outdir:
+            for k in range(5): ctap(['storm', 'plus'])
+            render(draw(lua), screen(lua), os.path.join(outdir, 'counters-%s.png' % scr))
+            for k in range(5): ctap(['storm', 'minus'])
+        G.key('up', 'down', 40000 + len(scr)); check(life(lua) == before, '%s: side keys do nothing on the counters page' % scr)
+        ctap(['clear'])
+        check(counters() == (2, 0, 0, 0, 0, 0, 0), '%s: Clear mana empties the mana, storm stays' % scr)
+        ctap(['rows', 4, 'plus']); ctap(['newturn'])
+        check(counters() == (0,) * 7, '%s: New turn zeros storm and mana' % scr)
+        ctap(['rows', 5, 'plus']); ctap(['storm', 'plus'])
+        lua5 = fresh(G.storage['life.txt'])
+        check(tuple(lua5.eval('{__TEST.api.counters()}').values()) == (1, 0, 0, 0, 0, 1, 0), '%s: counters are restored on load' % scr)
+        ctap(['done']); check(page(lua) == 'counter', '%s: Done returns to the counter' % scr)
+        G.tap(*strip(lua, 'counters')); G.key('back', 'down', 50000); G.key('back', 'up', 50100)
+        check(page(lua) == 'counter', '%s: back closes the counters page' % scr)
+        G.tap(*strip(lua, 'reset'))
+        check(counters() == (0,) * 7, '%s: Reset zeros the counters too' % scr)
+    G.tap(*strip(lua, 'counters')); ctap(['storm', 'plus']); ctap(['rows', 2, 'plus']); ctap(['done'])
+    choose(lua, 'players', 4)
+    check(counters() == (0,) * 7, 'changing the number of players zeros the counters')
+    choose(lua, 'players', 2); choose(lua, 'screen', 'portrait')
+
     # no dialog on the host: tap twice
     choose(lua, 'screen', 'portrait')
     G.ctx.dialog = None; setlife(lua, 5, 7, 9, 11)
@@ -370,6 +431,9 @@ def render(cmds, size, out):
                 d.rectangle([x, y, x + rw - 1, y + rh - 1], outline=0, width=int(lw))
         elif c[0] == 'line':
             d.line(c[1:5], fill=0)
+        elif c[0] == 'circle':
+            _, x, y, r = c
+            d.ellipse([x - r, y - r, x + r, y + r], outline=0, width=1)
         elif c[0] == 'text':
             d.text((c[1], c[2]), str(c[3]), fill=0, font=f)
     im.save(out)

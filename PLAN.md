@@ -117,10 +117,15 @@ The life totals for **both** players are drawn from filled rectangles rather tha
 - [x] Changing the number of players (2 ⇄ 4) starts a new game: every total back to the starting life, history cleared
 - [x] Tested on the device: history reads top to bottom (oldest first), and changing players resets
 
+## v6: Storm and mana counters
+- [x] **Counters** button in the middle strip: Reset / History / Counters / Options (a label that doesn't fit its button falls back to the small font)
+- [x] Counters page, upright like Options: one shared **Storm** count and one shared **mana pool per colour** (W U B R G C, letters in circles), each with − / count / +; counts never go below 0
+- [x] **Clear mana** empties the mana; **New turn** zeros storm and mana; **Reset** and changing the number of players zero them too; saved with everything else
+- [x] Done or Back returns to the counter; side keys do nothing on the page
+- [x] Tested on the device: every button, the circles round the mana letters, strip labels fit, landscape
+
 ## Later ideas
 - **Dark mode** (to be designed). Device limits from the reference notes: the host draws font text black even when asked for white, and large black areas ghost on e-ink. So white would have to come from a stretched 1x1 white JPEG (`ctx.image:decode` + `g:image`), and the strip's labels (Reset / History / Options) would need the pixel font too. Try ghosting on the device early.
-- **Storm counter**: a count of spells cast this turn, shared by the table (to be designed)
-- **Mana counter**: a player's floating mana, probably per colour (W U B R G C) (to be designed)
 - Long-press for bigger changes
 - Poison counters, commander damage
 - Dice roll / coin flip

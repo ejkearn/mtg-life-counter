@@ -24,6 +24,12 @@ local MERGE_MS = 1000
 local hist, base = {}, {}
 for p = 1, MAX_PLAYERS do hist[p], base[p] = {}, opts.start end
 local open = nil                -- the entry still taking taps: { p = player, t = time of last tap }
+
+-- the Counters page: one shared storm count and one shared mana pool, per colour
+local MANA = { { 'w', 'W' }, { 'u', 'U' }, { 'b', 'B' }, { 'r', 'R' }, { 'g', 'G' }, { 'c', 'C' } }
+local storm = 0
+local mana = {}
+for _k, m in ipairs(MANA) do mana[m[1]] = 0 end
 local ERR = nil
 local reset_armed = false       -- fallback "tap again to confirm" when there is no dialog
 
@@ -130,12 +136,13 @@ local function layout()
     -- into a top and a bottom player, who sit at the top and bottom long edges
     local sw = 120
     local hw = (W - sw) // 2
-    local bh, gap = 60, 14
-    local y0 = (H - 3 * bh - 2 * gap) // 2
+    local bh, gap = 56, 12
+    local y0 = (H - 4 * bh - 3 * gap) // 2
     L.strip = { x = hw, y = 0, w = sw, h = H }
     L.reset = { x = hw + 5, y = y0, w = sw - 10, h = bh }
     L.history = { x = hw + 5, y = y0 + bh + gap, w = sw - 10, h = bh }
-    L.options = { x = hw + 5, y = y0 + 2 * (bh + gap), w = sw - 10, h = bh }
+    L.counters = { x = hw + 5, y = y0 + 2 * (bh + gap), w = sw - 10, h = bh }
+    L.options = { x = hw + 5, y = y0 + 3 * (bh + gap), w = sw - 10, h = bh }
     L.lines = { { hw, 0, hw, H }, { hw + sw, 0, hw + sw, H } }
     if four then
       local h2 = H // 2
@@ -154,13 +161,14 @@ local function layout()
     -- a left and a right player, who sit at the left and right long edges
     local sh = 56
     local hh = (H - sh) // 2
-    local bw, bh = 120, 40
-    local gap = (W - 3 * bw) // 4
+    local bw, bh = 104, 40
+    local gap = (W - 4 * bw) // 5
     local by = hh + (sh - bh) // 2
     L.strip = { x = 0, y = hh, w = W, h = sh }
     L.reset = { x = gap, y = by, w = bw, h = bh }
     L.history = { x = 2 * gap + bw, y = by, w = bw, h = bh }
-    L.options = { x = 3 * gap + 2 * bw, y = by, w = bw, h = bh }
+    L.counters = { x = 3 * gap + 2 * bw, y = by, w = bw, h = bh }
+    L.options = { x = 4 * gap + 3 * bw, y = by, w = bw, h = bh }
     L.lines = { { 0, hh + 3, W, hh + 3 }, { 0, hh + sh - 3, W, hh + sh - 3 } }
     if four then
       local w2 = W // 2
@@ -203,6 +211,38 @@ local function options_layout()
     y = y + step
   end
   return rows, { x = W - 170, y = 10, w = 150, h = 56 }
+end
+
+-- the Counters page, upright: the storm row, a row per mana colour, Clear mana, New turn, Done.
+-- Each counter row is { minus, num, plus } plus where its label goes.
+local function counters_layout()
+  local C = { done = { x = W - 170, y = 10, w = 150, h = 56 }, rows = {} }
+  local function row(x, y, w, h)
+    -- a label column, then - / count / + across the rest
+    local lab = 80
+    local bw = math.min(110, (w - lab - 20) // 3)
+    local r = { label = { x = x, y = y, w = lab, h = h } }
+    r.minus = { x = x + lab, y = y, w = bw, h = h }
+    r.plus = { x = x + w - bw, y = y, w = bw, h = h }
+    r.num = { x = r.minus.x + bw + 10, y = y, w = r.plus.x - 10 - (r.minus.x + bw + 10), h = h }
+    return r
+  end
+  if W > H then
+    -- landscape: storm and the two buttons on the left, the mana rows on the right
+    local cw = W // 2 - 30
+    C.storm = row(20, 90, cw, 120)
+    C.mana_label = { x = W // 2 + 10, y = 76 }
+    for i = 1, #MANA do C.rows[i] = row(W // 2 + 10, 110 + (i - 1) * 60, cw, 52) end
+    C.clear = { x = 20 + 80, y = 260, w = cw - 80, h = 64 }
+    C.newturn = { x = 20 + 80, y = 344, w = cw - 80, h = 80 }
+  else
+    C.storm = row(20, 86, W - 40, 110)
+    C.mana_label = { x = 20, y = 218 }
+    C.clear = { x = W - 200, y = 210, w = 180, h = 44 }
+    for i = 1, #MANA do C.rows[i] = row(20, 264 + (i - 1) * 72, W - 40, 62) end
+    C.newturn = { x = 20, y = H - 92, w = W - 40, h = 76 }
+  end
+  return C
 end
 
 ------------------------------------------------------------------ drawing helpers
@@ -376,6 +416,7 @@ local function text_centred(gg, s, r, fname)
   local tw, lh = #s * 14, 30
   pcall(function() tw = f:measure(s) end)
   pcall(function() lh = f.line_height end)
+  if tw > r.w - 8 and fname ~= 'small' then return text_centred(gg, s, r, 'small') end
   gg:text(r.x + (r.w - tw) // 2, r.y + (r.h - lh) // 2, s, { font = f })
 end
 
@@ -392,6 +433,10 @@ local function save()
       t[#t + 1] = 'h' .. p .. '=' .. table.concat(e, ',')
     end
     for _k, row in ipairs(OPTION_ROWS) do t[#t + 1] = row.key .. '=' .. tostring(opts[row.key]) end
+    local m = {}
+    for i, c in ipairs(MANA) do m[i] = mana[c[1]] end
+    t[#t + 1] = 'storm=' .. storm
+    t[#t + 1] = 'mana=' .. table.concat(m, ',')
     ctx.storage:write(SAVE_FILE, table.concat(t, '\n') .. '\n')
   end)
 end
@@ -417,6 +462,12 @@ local function load()
     for d, tot in line:gmatch('(%-?%d+):(%-?%d+)') do
       hist[p][#hist[p] + 1] = { tonumber(d), tonumber(tot) }
     end
+  end
+  storm = tonumber(s:match('\nstorm=(%d+)')) or 0
+  local i = 0
+  for v in (s:match('\nmana=([%d,]*)') or ''):gmatch('%d+') do
+    i = i + 1
+    if MANA[i] then mana[MANA[i][1]] = tonumber(v) end
   end
 end
 
@@ -448,6 +499,11 @@ local function change(p, d, t)
   save()
 end
 
+local function clear_counters()
+  storm = 0
+  for _k, m in ipairs(MANA) do mana[m[1]] = 0 end
+end
+
 local function clear_history()
   for p = 1, MAX_PLAYERS do hist[p], base[p] = {}, life[p] end
   open = nil
@@ -456,6 +512,7 @@ end
 local function do_reset()
   for p = 1, MAX_PLAYERS do life[p] = opts.start end
   clear_history()
+  clear_counters()
   reset_armed = false
   save()
 end
@@ -493,6 +550,7 @@ local function set_option(key, value)
     -- a different number of players is a new game: totals back to the starting life
     for p = 1, MAX_PLAYERS do life[p] = opts.start end
     clear_history()
+    clear_counters()
   end
   if key == 'screen' then apply_orientation() end
   save()
@@ -515,6 +573,7 @@ local function tap_counter(x, y, t)
     page = (page == 'history') and 'counter' or 'history'
     return
   end
+  if inside(L.counters, x, y) then open, reset_armed = nil, false; page = 'counters'; return end
   if inside(L.options, x, y) then open, reset_armed = nil, false; page = 'options'; return end
   reset_armed = false
   if page == 'counter' then
@@ -528,6 +587,24 @@ local function tap_counter(x, y, t)
     end
   end
   open = nil                    -- any other tap closes the entry
+end
+
+local function tap_counters(x, y)
+  local C = counters_layout()
+  if inside(C.done, x, y) then page = 'counter'; return end
+  if inside(C.newturn, x, y) then clear_counters(); save(); return end
+  if inside(C.clear, x, y) then
+    for _k, m in ipairs(MANA) do mana[m[1]] = 0 end
+    save()
+    return
+  end
+  if inside(C.storm.minus, x, y) then storm = math.max(0, storm - 1); save(); return end
+  if inside(C.storm.plus, x, y) then storm = storm + 1; save(); return end
+  for i, m in ipairs(MANA) do
+    local r = C.rows[i]
+    if inside(r.minus, x, y) then mana[m[1]] = math.max(0, mana[m[1]] - 1); save(); return end
+    if inside(r.plus, x, y) then mana[m[1]] = mana[m[1]] + 1; save(); return end
+  end
 end
 
 local function tap_options(x, y)
@@ -570,8 +647,44 @@ local function draw_counter(gg, history)
     frame(gg, { x = r.x + 5, y = r.y + 5, w = r.w - 10, h = r.h - 10 }, nil, 2)
   end
   text_centred(gg, 'History', L.history, 'medium')
+  frame(gg, L.counters)
+  text_centred(gg, 'Counters', L.counters, 'medium')
   frame(gg, L.options)
   text_centred(gg, 'Options', L.options, 'medium')
+end
+
+local SCREEN = { x = 0, y = 0, w = 0, h = 0, facing = 'bottom' }   -- draws straight onto the screen
+
+local function draw_count_row(gg, r, label, value, ring)
+  if ring then
+    -- a mana symbol: the colour's letter in a circle
+    local cx, cy = r.label.x + r.label.w // 2 - 6, r.label.y + r.label.h // 2
+    local rad = math.min(26, r.label.h // 2 - 2)
+    for o = 0, 2 do pcall(function() gg:circle(cx, cy, rad - o) end) end
+    text_centred(gg, label, { x = cx - rad, y = cy - rad, w = 2 * rad, h = 2 * rad }, 'large')
+  else
+    text_centred(gg, label, r.label, 'large')
+  end
+  frame(gg, r.minus)
+  frame(gg, r.plus)
+  draw_sign(gg, SCREEN, r.minus, false)
+  draw_sign(gg, SCREEN, r.plus, true)
+  local s = tostring(value)
+  draw_string(gg, SCREEN, s, r.num, math.max(1, math.min(r.num.h // 9, (r.num.w - 10) // (#s * 6 - 1))))
+end
+
+local function draw_counters(gg)
+  local C = counters_layout()
+  gg:text(20, 20, 'Storm & mana', { font = font('large') })
+  frame(gg, C.done)
+  text_centred(gg, 'Done', C.done, 'large')
+  draw_count_row(gg, C.storm, 'Storm', storm, false)
+  gg:text(C.mana_label.x, C.mana_label.y, 'Mana', { font = font('large') })
+  for i, m in ipairs(MANA) do draw_count_row(gg, C.rows[i], m[2], mana[m[1]], true) end
+  frame(gg, C.clear)
+  text_centred(gg, 'Clear mana', C.clear, 'medium')
+  frame(gg, C.newturn)
+  text_centred(gg, 'New turn', C.newturn, 'large')
 end
 
 local function draw_options(gg)
@@ -596,7 +709,9 @@ function on_draw(c, gg)
   local ok, e = pcall(function()
     sync_screen()
     gg:clear(0)
-    if page == 'options' then draw_options(gg) else draw_counter(gg, page == 'history') end
+    if page == 'options' then draw_options(gg)
+    elseif page == 'counters' then draw_counters(gg)
+    else draw_counter(gg, page == 'history') end
     if ERR then gg:text(8, 8, 'ERR ' .. ERR:sub(1, 40), { font = font('small') }) end
   end)
   if not ok then pcall(function() gg:text(8, 8, 'draw ERR ' .. tostring(e):sub(1, 40)) end) end
@@ -610,10 +725,11 @@ function on_input(c, ev)
     sync_screen()
     if ev.type == 'pointer' and ev.phase == 'up' then
       if page == 'options' then tap_options(ev.x or 0, ev.y or 0)
+      elseif page == 'counters' then tap_counters(ev.x or 0, ev.y or 0)
       else tap_counter(ev.x or 0, ev.y or 0, tonumber(ev.time_ms)) end
     elseif ev.type == 'key' then
       if ev.key == 'back' then
-        -- Back acts on its release: it closes Options or History; on the counter the host offers
+        -- Back acts on its release: it closes Options, History or Counters; on the counter the host offers
         -- to leave
         if ev.phase ~= 'up' and ev.phase ~= nil then return end
         if page ~= 'counter' then page = 'counter' else handled = false end
@@ -647,6 +763,8 @@ if rawget(_G, '__TEST') then
     end,
     opts = function() return opts end,
     page = function() return page end,
+    counters = function() return storm, mana.w, mana.u, mana.b, mana.r, mana.g, mana.c end,
+    counters_layout = counters_layout,
     hist = function(p)
       local t = {}
       for i, h in ipairs(hist[p]) do t[i] = h[1] .. ':' .. h[2] end
