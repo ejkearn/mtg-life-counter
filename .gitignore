@@ -1,0 +1,16 @@
+# Build output
+*.xtapp
+
+# Reference repo cloned for xtpack.py (Phase 0)
+touch-licorice-apps/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Editor / OS
+.vscode/
+Thumbs.db
+desktop.ini

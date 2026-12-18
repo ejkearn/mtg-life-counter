@@ -1,0 +1,91 @@
+# MTG Life Counter: InkApp for the Xteink X4 Pro
+
+## Goal (v1)
+A very simple two-player life counter:
+- Two life totals, each starting at 20
+- A **+** and a **−** button for each player
+- One **Reset** button that sets both totals back to 20
+- The opponent's half is turned 180° so it faces them across the table
+
+## Platform
+- **Target:** the stock XTOS "Licorice" firmware's built-in InkApp host. No custom firmware or flashing needed.
+- **Language:** Lua (the device runs Lua 5.5).
+- **Reference:** [omer-faruq-xteink/touch-licorice-apps](https://github.com/omer-faruq-xteink/touch-licorice-apps). Its app API is unofficial and was reverse-engineered from the firmware, so we copy its patterns and packaging tool. API notes: `touch-licorice-apps/docs/firmware-notes.md`.
+
+## Known API facts (from the reference repo)
+- Screen: **480×800 portrait**
+- `g` (the drawing handle) is passed only to `on_draw(ctx, g)`. Call every `ctx.*` function colon-style (`ctx.dialog:confirm(...)`).
+- Touch events: `type = "pointer"`, `phase = "up"`, `gesture = "tap"`, `x`, `y`
+- Side keys: `type = "key"` for `back down left ok right up`. One press sends several events, so ignore the same key again within ~250 ms.
+- `g:rect(x, y, w, h, {fill = true})` draws solid black, and any text under it disappears. Draw buttons as outlines.
+- Text can't be rotated. Only the whole screen can turn (`ctx.screen:set_orientation`, API 2.18+).
+- The built-in fonts are at most ~30 px tall (`ctx.fonts.large`).
+- There's no reliable full refresh: `ctx.defer_full_refresh(0)` didn't trigger one in the reference tests.
+- About 1,000 draw commands per screen at most
+- Saving data: `ctx.state` + `ctx.save_state()`. Confirm dialog: `ctx.dialog:confirm({title, text}, fn)`.
+- `xtpack.py` has the device key built in, so no firmware dump is needed.
+
+## Phase 0: Setup
+- [x] Clone `touch-licorice-apps` to use as a reference and for its `xtpack.py` packaging script
+- [x] Install Python 3.15, then `pip install lupa cryptography pillow`. lupa runs Lua 5.5 for offline tests.
+- [x] Check that a reference app (Lights Out) packs successfully
+- [x] On the device: Settings → About → tap "Model" 10 times to unlock the hidden **Ink App** menu (it shows no message)
+- [x] Firmware build: **26121707**, newer than the reference repo's latest tested build (26120902). The packer's built-in key still works: Lights Out installed and ran.
+
+## Phase 1: Skeleton app
+- [x] Create `apps/lifecounter/` containing:
+  - `manifest.json` with `"api": "2.0"` and `"permissions": []`
+  - `index.lua` with `on_load`, `on_draw`, `on_input` and `on_leave`, each wrapped in `pcall` so errors show on screen
+- [x] Build it with `python touch-licorice-apps/xtpack.py apps/lifecounter` → `lifecounter.xtapp`
+- [x] Install it (USB mode → copy to the SD card root → All Files → tap → Install) and check that it launches and draws "Hello"
+
+Device facts from the Hello app: API **2.42**, screen 480×800, `set_orientation` present, filled blocks draw solid, taps arrive in screen coordinates (corners ≈ 30..470 × 20..787), side key "down" sends `key=down phase=down`.
+
+## Phase 2: Drawn digits and layout
+The life totals for **both** players are drawn from filled rectangles rather than font text: one shared, seven-segment style digit design used by both halves.
+- [x] `draw_digit(g, d, x, y, size, flipped)`: a table of segment rectangles per digit (0–9 and a minus sign), drawn at any size
+- [x] Turned 180° for the opponent: map each rectangle `(x, y, w, h)` inside a box to `(bx + bw - (x - bx) - w, by + bh - (y - by) - h)`
+- [x] `draw_number(g, n, box, flipped)` centres the number (including negatives and 3-digit totals) inside its box
+- [x] The + and − symbols are also drawn rectangles, so they read the same from either side
+- [x] Check the number size and segment thickness on the device
+
+```
++----------------------+
+|    [+]   0Z   [-]    |   Opponent (top half, turned 180°)
+|----------------------|
+|       [ RESET ]      |
+|----------------------|
+|    [-]   20   [+]    |   You (bottom half)
++----------------------+
+```
+- [x] Big tap targets for + and − (finger-sized), drawn as outlined boxes
+- [x] Keep all button rectangles in one table so drawing and hit-testing use the same coordinates
+- [x] Turning the opponent's half 180° swaps its + and − sides, so on their side + is on their right
+
+## Phase 3: Logic
+- [x] State: `life = {20, 20}`
+- [x] On a touch `up` event: hit-test the buttons → adjust life → `ctx:invalidate()` / redraw
+- [x] Reset asks for confirmation with `ctx.dialog:confirm`, then sets both totals to 20
+- [x] Allow negative life (that's legal in MTG), with no upper limit (draw up to 3 digits plus a sign)
+- [x] Optional: side keys up/down change your life
+
+## Phase 4: E-ink polish
+- [x] Redraw only on change. Large black areas ghost, so keep segments reasonably thin.
+- [x] Ghosting checked on the device: not noticeable, so no workaround needed
+- [x] Check that taps respond quickly enough
+- [x] Save totals in `ctx.state` + `ctx.save_state()` so they survive leaving the app
+
+## Phase 5: Test & ship
+- [x] Offline Lua test (lupa): simulate taps → check life values, reset, the 180° digit layout and hit-testing
+- [x] Run the Lua 5.5 lint (`python touch-licorice-apps/tools/lualint55.py`) before each build
+- [x] Test on the device: every button, reset, leaving and re-entering the app
+- [ ] Optional: a 96×96 black-on-white `icon.png`
+
+**v1 status (2026-12-18):** works on the device (firmware 26121707). Both halves read correctly, taps update in under a second, Reset confirms, side keys work, totals survive leaving the app, and ghosting isn't noticeable.
+
+## Later ideas (not v1)
+- ±5 buttons or long-press for bigger changes
+- Commander mode (starting life 40), more players
+- Poison counters, commander damage
+- A history log of life changes
+- Dice roll / coin flip

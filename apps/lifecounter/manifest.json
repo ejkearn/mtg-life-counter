@@ -1,0 +1,10 @@
+{
+  "app_id": "lifecounter",
+  "display_name": "Life Counter",
+  "version": "0.1.0",
+  "author": "ejkea",
+  "description": "A two-player Magic: The Gathering life counter.",
+  "entry": "index.lua",
+  "api": "2.0",
+  "permissions": []
+}
